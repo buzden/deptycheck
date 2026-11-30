@@ -8,6 +8,7 @@ LOG deptycheck.derive.specialisation:20: Test.X[0(t), 1] NormaliseTask returned:
 LOG deptycheck.derive.specialisation:20: Test.X[0(t), 1]                         lambdaBody = Test.X Prelude.Types.Nat Data.Fin.Fin;
 LOG deptycheck.derive.specialisation:20: Test.X[0(t), 1] Specialised type name: X^8135581006587252120
 LOG deptycheck.derive.specialisation:20: Test.X[0(t), 1] Specialised type not found, deriving...
+LOG specialiseData:0: (Test.X Prelude.Types.Nat Data.Fin.Fin) Specialised type X^8135581006587252120 is empty
 LOG deptycheck.derive.specialisation:20: Test.X[0(t), 1] Derived Test.X^8135581006587252120.X^8135581006587252120
 LOG deptycheck.derive.specialisation:10: Test.X[0(t), 1] Declared specialised type Test.X^8135581006587252120.X^8135581006587252120: Test.X Prelude.Types.Nat Data.Fin.Fin
 LOG deptycheck.test.utils.specialise:0: Test.X^8135581006587252120.X^8135581006587252120[] CallGen params: []

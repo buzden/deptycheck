@@ -1,0 +1,15 @@
+1/1: Building DerivedGen (DerivedGen.idr)
+LOG deptycheck.derive.print:5: type: (arg : Fuel) -> Gen MaybeEmpty T
+LOG deptycheck.derive.least-effort:7: DerivedGen.T[] MkT - used final order: [#1]
+LOG specialiseData:0: (\ lam^0 => \ lam^1 => Builtin.Equal {a = Prelude.Types.Nat} {b = (left, {arg:1} : Prelude.Types.Nat) -> Prelude.Types.Nat} lam^0 lam^1) Specialised type Equal^17260932613834993495 is empty
+LOG deptycheck.derive.specialisation:10: Builtin.Equal[0(a), 1(b), 3] Declared specialised type DerivedGen.Equal^17260932613834993495.Equal^17260932613834993495: Builtin.Equal {a = Prelude.Types.Nat} {b = (left, {arg:1} : Prelude.Types.Nat) -> Prelude.Types.Nat} lam^0 lam^1
+Error: Error during reflection: No constructors found for the type `DerivedGen.Equal^17260932613834993495.Equal^17260932613834993495`
+
+DerivedGen:1
+ 08 |
+ 09 | data T : Type where
+ 10 |   MkT : (name : Nat) -> (name = Prelude.minus) -> T
+ 11 |
+ 12 | %runElab deriveGenPrinter @{MainCoreDerivator @{LeastEffort}} $ Fuel -> Gen MaybeEmpty T
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
