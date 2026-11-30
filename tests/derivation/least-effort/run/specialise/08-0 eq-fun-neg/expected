@@ -1,0 +1,13 @@
+1/1: Building DerivedGen (DerivedGen.idr)
+LOG specialiseData:0: (\ lam^0 => \ lam^1 => Builtin.Equal {a = Prelude.Types.Nat} {b = (left, {arg:1} : Prelude.Types.Nat) -> Prelude.Types.Nat} lam^0 lam^1) Specialised type Equal^17260932613834993495 is empty
+LOG deptycheck.derive.specialisation:10: Builtin.Equal[0(a), 1(b), 3] Declared specialised type DerivedGen.Equal^17260932613834993495.Equal^17260932613834993495: Builtin.Equal {a = Prelude.Types.Nat} {b = (left, {arg:1} : Prelude.Types.Nat) -> Prelude.Types.Nat} lam^0 lam^1
+Error: While processing right hand side of checkedGen. Error during reflection: No constructors found for the type `DerivedGen.Equal^17260932613834993495.Equal^17260932613834993495`
+
+DerivedGen:1
+ 12 | Show T where
+ 13 |   show (MkT _ _) impossible
+ 14 |
+ 15 | checkedGen : Fuel -> Gen MaybeEmpty T
+ 16 | checkedGen = deriveGen
+                   ^^^^^^^^^
+
