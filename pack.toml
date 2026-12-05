@@ -82,6 +82,12 @@ path = "examples/sorted-tree-indexed"
 ipkg = "sorted-tree-indexed.ipkg"
 test = "tests/tests.ipkg"
 
+[custom.all.watch-restart]
+type = "local"
+path = "examples/watch-restart"
+ipkg = "watch-restart.ipkg"
+test = "tests/tests.ipkg"
+
 [custom.all.pil-reg]
 type = "local"
 path = "examples/pil-reg"
