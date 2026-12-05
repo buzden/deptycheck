@@ -1,6 +1,7 @@
 module Control.WatchRestart
 
 import Data.Fin
+import Data.Fin.Set
 
 import Text.PrettyPrint.Bernardy
 
@@ -14,18 +15,21 @@ public export
 0 ExitCode : Type
 ExitCode = Fin 128
 
+0 ExitCodes : Type
+ExitCodes = FinSet ?
+
 public export
-data P : (possibleExitCodes : List ExitCode) -> Type where
+data P : (possibleExitCodes : ExitCodes) -> Type where
   StdOut : String -> (cont : P pec) -> P pec
   StdErr : String -> (cont : P pec) -> P pec
 
   Sleep : (sec : Nat) -> (cont : P pec) -> P pec
 
   Fork   : P pec' -> (cont : P pec) -> P pec
-  IfRand : P pecT -> P pecE -> (cont : P pec) -> P (pecT ++ pecE ++ pec)
+  IfRand : P pecT -> P pecE -> (cont : P pec) -> P ((pecT `union` pecE) `union` pec)
 
-  Exit : (n : ExitCode) -> P [n]
-  End  : P []
+  Exit : (n : ExitCode) -> P $ singleton n
+  End  : P Set.empty
 
 isLastEnd : P pec -> Bool
 isLastEnd $ StdOut {cont, _} = isLastEnd cont
@@ -35,6 +39,8 @@ isLastEnd $ Fork {cont, _}   = isLastEnd cont
 isLastEnd $ IfRand {cont, _} = isLastEnd cont
 isLastEnd $ Exit {}          = False
 isLastEnd End                = True
+
+possibleExitCodes : (sec : Nat) -> ExitCodes
 
 -----------------------
 --- Pretty-printing ---
