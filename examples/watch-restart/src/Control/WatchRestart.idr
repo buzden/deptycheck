@@ -19,19 +19,19 @@ ExitCode = Fin 128
 ExitCodes = FinSet ?
 
 public export
-data P : (possibleExitCodes : ExitCodes) -> Type where
-  StdOut : String -> (cont : P pec) -> P pec
-  StdErr : String -> (cont : P pec) -> P pec
+data P : Type where
+  StdOut : String -> (cont : P) -> P
+  StdErr : String -> (cont : P) -> P
 
-  Sleep : (sec : Nat) -> (cont : P pec) -> P pec
+  Sleep : (sec : Nat) -> (cont : P) -> P
 
-  Fork   : P pec' -> (cont : P pec) -> P pec
-  IfRand : P pecT -> P pecE -> (cont : P pec) -> P ((pecT `union` pecE) `union` pec)
+  Fork   : P -> (cont : P) -> P
+  IfRand : P -> P -> (cont : P) -> P
 
-  Exit : (n : ExitCode) -> P $ singleton n
-  End  : P Set.empty
+  Exit : (n : ExitCode) -> P
+  End  : P
 
-isLastEnd : P pec -> Bool
+isLastEnd : P -> Bool
 isLastEnd $ StdOut {cont, _} = isLastEnd cont
 isLastEnd $ StdErr {cont, _} = isLastEnd cont
 isLastEnd $ Sleep {cont, _}  = isLastEnd cont
@@ -40,9 +40,9 @@ isLastEnd $ IfRand {cont, _} = isLastEnd cont
 isLastEnd $ Exit {}          = False
 isLastEnd End                = True
 
-possibleExitCodes : (sec : Nat) -> P pec -> ExitCodes
+possibleExitCodes : (sec : Nat) -> P -> ExitCodes
 possibleExitCodes = go True where
-  go : forall pec. (topLevel : Bool) -> (sec : Nat) -> P pec -> ExitCodes
+  go : (topLevel : Bool) -> (sec : Nat) -> P -> ExitCodes
   go tl sec $ StdOut {cont, _} = go tl sec cont
   go tl sec $ StdErr {cont, _} = go tl sec cont
   go tl sec $ Sleep pause cont = if pause > sec then empty else go tl (sec `minus` pause) cont
@@ -60,8 +60,8 @@ ifRandThen : Doc opts
 ifRandThen = "if [[ $(( RANDOM % 2 )) = 0 ]]; then"
 
 %inline
-withCont : {opts : _} -> P pec -> Doc opts -> Doc opts
-prettyP : {opts : _} -> P pec -> Doc opts
+withCont : {opts : _} -> P -> Doc opts -> Doc opts
+prettyP : {opts : _} -> P -> Doc opts
 
 withCont End x = x
 withCont p x = vappend x $ prettyP p
@@ -93,9 +93,9 @@ prettyP $ Exit n = "exit" <++> pretty (finToNat n)
 prettyP End      = ""
 
 export
-Pretty (P pec) where
+Pretty P where
   prettyPrec _ = prettyP
 
 export %hint
-InterpolationP : Interpolation (P pec)
+InterpolationP : Interpolation P
 InterpolationP = let _ = Opts 152 in ThroughPretty
