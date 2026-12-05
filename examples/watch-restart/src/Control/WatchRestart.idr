@@ -1,7 +1,6 @@
 module Control.WatchRestart
 
 import Data.Fin
-import Data.Fin.Set
 
 import Text.PrettyPrint.Bernardy
 
@@ -15,51 +14,27 @@ public export
 0 ExitCode : Type
 ExitCode = Fin 128
 
-0 ExitCodes : Type
-ExitCodes = FinSet ?
-
 public export
-data P : Type where
-  StdOut : String -> (cont : P) -> P
-  StdErr : String -> (cont : P) -> P
+data P : (toplevel : Bool) -> Type where
+  StdOut : String -> (cont : P tl) -> P tl
+  StdErr : String -> (cont : P tl) -> P tl
 
-  Sleep : (sec : Nat) -> (cont : P) -> P
+  Sleep : (sec : Nat) -> (cont : P tl) -> P tl
 
-  Fork   : P -> (cont : P) -> P
-  IfRand : P -> P -> (cont : P) -> P
+  Fork   : P True -> (cont : P tl) -> P tl
+  IfRand : P False -> P False -> (cont : P tl) -> P tl
 
-  Exit : (n : ExitCode) -> P
-  End  : P
+  Exit : (n : Maybe ExitCode) -> P tl
+  End  : P False
 
-concat : P -> P -> P
+concat : P tl -> P tl -> P tl
 concat (StdOut str x) cont = StdOut str $ concat x cont
 concat (StdErr str x) cont = StdErr str $ concat x cont
 concat (Sleep sec x) cont = Sleep sec $ concat x cont
 concat (Fork x y) cont = Fork x $ concat y cont
 concat (IfRand x y z) cont = IfRand x y $ concat z cont
-concat e@(Exit n) _ = e
+concat e@(Exit _) _ = e
 concat End cont = cont
-
-isLastEnd : P -> Bool
-isLastEnd $ StdOut {cont, _} = isLastEnd cont
-isLastEnd $ StdErr {cont, _} = isLastEnd cont
-isLastEnd $ Sleep {cont, _}  = isLastEnd cont
-isLastEnd $ Fork {cont, _}   = isLastEnd cont
-isLastEnd $ IfRand {cont, _} = isLastEnd cont
-isLastEnd $ Exit {}          = False
-isLastEnd End                = True
-
-possibleExitCodes : (sec : Nat) -> P -> ExitCodes
-possibleExitCodes = go True where
-  go : (topLevel : Bool) -> (sec : Nat) -> P -> ExitCodes
-  go tl sec $ StdOut {cont, _} = go tl sec cont
-  go tl sec $ StdErr {cont, _} = go tl sec cont
-  go tl sec $ Sleep pause cont = if pause > sec then empty else go tl (sec `minus` pause) cont
-  go tl sec $ Fork {cont, _}   = go tl sec cont
-  go tl sec $ IfRand t e cont  = (go False sec t `union` go False sec e) `union` go tl sec cont
-  go _  sec $ Exit n           = singleton n
-  go False sec End             = empty
-  go True  sec End             = singleton 0
 
 -----------------------------
 --- Behaviour recognition ---
@@ -74,7 +49,7 @@ namespace Event
 
 record ParallelPs where
   constructor Parallel
-  parallel : List P
+  parallel : List $ P True
 
 record State where
   constructor Alternatives
@@ -89,13 +64,13 @@ Monoid State where
 empty : State
 empty = neutral
 
-prepend : (P -> P) -> State -> State
+prepend : (P True -> P True) -> State -> State
 prepend f st = Alternatives $ st.alternatives <&> \pps => Parallel $ f <$> pps.parallel
 
 bind : (ParallelPs -> State) -> State -> State
 bind f st = Alternatives $ st.alternatives >>= alternatives . f
 
-matchesEvent1 : List (Nat, Event) -> P -> (List (Nat, Event), State)
+matchesEvent1 : List (Nat, Event) -> P True -> (List (Nat, Event), State)
 
 matchesEvent1 [] $ Sleep sec cont = neutral
 
@@ -129,10 +104,11 @@ ifRandThen : Doc opts
 ifRandThen = "if [[ $(( RANDOM % 2 )) = 0 ]]; then"
 
 %inline
-withCont : {opts : _} -> P -> Doc opts -> Doc opts
-prettyP : {opts : _} -> P -> Doc opts
+withCont : {opts : _} -> P tl -> Doc opts -> Doc opts
+prettyP : {opts : _} -> P tl -> Doc opts
 
 withCont End x = x
+withCont (Exit Nothing) x = x
 withCont p x = vappend x $ prettyP p
 
 prettyP $ StdOut str cont = withCont cont $ "echo" <++> pretty str
@@ -158,13 +134,14 @@ prettyP $ IfRand t e cont = withCont cont $ vsep [ ifRandThen
                                                  , indent 2 $ prettyP e
                                                  , "fi"
                                                  ]
-prettyP $ Exit n = "exit" <++> pretty (finToNat n)
+prettyP $ Exit (Just n) = "exit" <++> pretty (finToNat n)
+prettyP $ Exit Nothing = ""
 prettyP End      = ""
 
 export
-Pretty P where
+Pretty (P tl) where
   prettyPrec _ = prettyP
 
 export %hint
-InterpolationP : Interpolation P
+InterpolationP : Interpolation (P tl)
 InterpolationP = let _ = Opts 152 in ThroughPretty
