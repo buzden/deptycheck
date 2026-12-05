@@ -25,6 +25,7 @@ The examples are the following:
   - naive possibly empty [sorted binary trees](sorted-tree-naive/) of natural numbers, implemented as if without dependent types
     with added limitations on sortedness
   - [indexed non-empty sorted binary trees](sorted-tree-indexed/) of natural numbers, with type indices for value bounds
+- [`watch-restart`](watch-restart/), tests for a program that restarts its argument if it does not print anything for a given period of time
 - primitive imperative languages
   - [`pil-reg`](pil-reg/), a primitive imperative language with scoped typed variables and typed registers (hand-written generators)
   - [`pil-fun`](pil-fun/), a primitive statically-typed imperative language with mutable and immutable variables and nested functions

@@ -1,0 +1,13 @@
+package watch-restart
+
+version = 0.1
+
+authors = "Denis Buzdalov"
+
+sourcedir = "src"
+builddir = ".build"
+
+depends = deptycheck
+        , prettier
+
+modules = Control.WatchRestart
