@@ -106,7 +106,9 @@ jobs:
           # There is always one element in pack_states (either HEAD or ./.pack-collection)
           state: ${{ needs.deptycheck-build-lib.outputs.pack_state }}
 
-      - run: pack test elab-util-extra
+      - uses: DepTyCheck/idris2-actions/.github/actions/pack-test-golden-summary@v1
+        with:
+          package: elab-util-extra
 
   ###########################
   # Build DepTyCheck's docs #
@@ -183,9 +185,10 @@ jobs:
           python-version: "3.14"
 
       - name: Run tests for ${{ matrix.test_set }}
-        run: pack test deptycheck "${TEST_SET}"
-        env:
-          TEST_SET: ${{ matrix.test_set }}
+        uses: DepTyCheck/idris2-actions/.github/actions/pack-test-golden-summary@v1
+        with:
+          package: ${{ needs.deptycheck-build-lib.outputs.package }}
+          test-filter: ${{ matrix.test_set }}
 
   #################
   # Test examples #
@@ -224,8 +227,6 @@ jobs:
       fail-fast: false # all test cases are more or less independent
       matrix:
         example: ${{ fromJSON(needs.get-examples.outputs.examples) }}
-    env:
-      EXAMPLE_NAME: ${{ matrix.example }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -240,6 +241,18 @@ jobs:
         run: sleep "$(shuf -i 0-10 -n 1)"
 
       - name: Build ${{ matrix.example }}
+        env:
+          EXAMPLE_NAME: ${{ matrix.example }}
         run: pack build "${EXAMPLE_NAME}"
       - name: Test ${{ matrix.example }}
-        run: pack test "${EXAMPLE_NAME}"
+        uses: DepTyCheck/idris2-actions/.github/actions/pack-test-golden-summary@v1
+        with:
+          package: ${{ matrix.example }}
+
+  merge-failed-outputs:
+    needs: [ elab-util-extra-test, deptycheck-test, examples-build ]
+    # Force GitHub to execute the merge job when a golden test fails
+    if: failure() && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: DepTyCheck/idris2-actions/.github/actions/merge-failed-outputs@v1
