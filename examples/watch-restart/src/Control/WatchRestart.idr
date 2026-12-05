@@ -40,7 +40,17 @@ isLastEnd $ IfRand {cont, _} = isLastEnd cont
 isLastEnd $ Exit {}          = False
 isLastEnd End                = True
 
-possibleExitCodes : (sec : Nat) -> ExitCodes
+possibleExitCodes : (sec : Nat) -> P pec -> ExitCodes
+possibleExitCodes = go True where
+  go : forall pec. (topLevel : Bool) -> (sec : Nat) -> P pec -> ExitCodes
+  go tl sec $ StdOut {cont, _} = go tl sec cont
+  go tl sec $ StdErr {cont, _} = go tl sec cont
+  go tl sec $ Sleep pause cont = if pause > sec then empty else go tl (sec `minus` pause) cont
+  go tl sec $ Fork {cont, _}   = go tl sec cont
+  go tl sec $ IfRand t e cont  = (go False sec t `union` go False sec e) `union` go tl sec cont
+  go _  sec $ Exit n           = singleton n
+  go False sec End             = empty
+  go True  sec End             = singleton 0
 
 -----------------------
 --- Pretty-printing ---
