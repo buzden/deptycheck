@@ -70,23 +70,26 @@ prepend f st = Alternatives $ st.alternatives <&> \pps => Parallel $ f <$> pps.p
 bind : (ParallelPs -> State) -> State -> State
 bind f st = Alternatives $ st.alternatives >>= alternatives . f
 
-matchesEvent1 : List (Nat, Event) -> P True -> (List (Nat, Event), State)
+matchesEvent1 : List (Nat, Event) -> P True -> Maybe (List (Nat, Event), State)
 
-matchesEvent1 [] $ Sleep sec cont = neutral
+matchesEvent1 [] $ Sleep sec cont = matchesEvent1 [] cont
+matchesEvent1 ((t, ev)::tevs) $ Sleep sec cont = if sec > t then empty else matchesEvent1 ((t `minus` sec, ev)::tevs) cont
 
-matchesEvent1 ((t, ev)::tevs) $ Sleep sec cont = if sec > t then neutral else matchesEvent1 ((t `minus` sec, ev)::tevs) cont
-matchesEvent1 tevs $ Fork x cont = (tevs, Alternatives $ pure $ Parallel [x, cont])
-matchesEvent1 tevs $ IfRand x y cont = (tevs, Alternatives ?matchesEvent1_rhs_7)
+matchesEvent1 tevs $ Fork x cont = Just (tevs, Alternatives $ pure $ Parallel [x, cont])
+matchesEvent1 tevs $ IfRand x y cont = Just (tevs, Alternatives ?matchesEvent1_rhs_7)
 
-matchesEvent1 ((t, StdOut str)::tevs) (StdOut str' cont) = if str == str' then matchesEvent1 tevs cont else neutral
-matchesEvent1 ((t, StdErr str)::tevs) (StdErr str' cont) = if str == str' then matchesEvent1 tevs cont else neutral
+matchesEvent1 ((t, StdOut str)::tevs) (StdOut str' cont) = if str == str' then matchesEvent1 tevs cont else empty
+matchesEvent1 ((t, StdErr str)::tevs) (StdErr str' cont) = if str == str' then matchesEvent1 tevs cont else empty
+matchesEvent1 tevs@((_, StdOut _)::_) (StdErr str' cont) = map (prepend $ StdErr str') <$> matchesEvent1 tevs cont
+matchesEvent1 tevs@((_, StdErr _)::_) (StdOut str' cont) = map (prepend $ StdOut str') <$> matchesEvent1 tevs cont
+matchesEvent1 [] (StdOut {}) = empty
+matchesEvent1 [] (StdErr {}) = empty
+matchesEvent1 ((_, Exit {})::tevs) (StdOut {}) = empty
+matchesEvent1 ((_, Exit {})::tevs) (StdErr {}) = empty
 
-matchesEvent1 tevs@((_, StdOut _)::_) (StdErr str' cont) = prepend (StdErr str') <$> matchesEvent1 tevs cont
-matchesEvent1 tevs@((_, StdErr _)::_) (StdOut str' cont) = prepend (StdOut str') <$> matchesEvent1 tevs cont
-
-matchesEvent1 ((t, Exit x)::tevs) y = ?matchesEvent1_rhs_2
-
-matchesEvent1 tevs y = ?matchesEvent1_rhs_1
+matchesEvent1 ((t, Exit 0)::tevs) (Exit Nothing) = Just neutral
+matchesEvent1 ((t, Exit x)::tevs) (Exit (Just n)) = if x == n then Just neutral else empty
+matchesEvent1 _ (Exit {}) = Nothing
 
 matchesEvent : Nat -> Event -> ParallelPs -> State
 matchesEvent k x y = ?matchesEvent_rhs
