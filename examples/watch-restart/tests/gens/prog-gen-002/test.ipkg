@@ -1,0 +1,5 @@
+package test
+
+depends = watch-restart
+
+modules = Test
