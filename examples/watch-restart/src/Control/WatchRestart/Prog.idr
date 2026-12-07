@@ -47,8 +47,8 @@ concat End cont = cont
 --- Pretty-printing ---
 -----------------------
 
-ifRandThen : Doc opts
-ifRandThen = "if [[ $(( RANDOM % 2 )) = 0 ]]; then"
+ifRandThen : {opts : _} -> {default True dir : Bool} -> Doc opts
+ifRandThen = "if" <++> (if dir then "" else "! ") <+> "[[ $(( RANDOM % 2 )) = 0 ]]; then"
 
 %inline
 withCont : {opts : _} -> P tl -> Doc opts -> Doc opts
@@ -61,20 +61,24 @@ withCont p x = vappend x $ prettyP p
 prettyP $ StdOut str cont = withCont cont $ "echo" <++> pretty str
 prettyP $ StdErr str cont = withCont cont $ "echo" <++> pretty str <++> ">&2"
 prettyP $ Sleep sec cont = withCont cont $ "sleep" <++> pretty sec
-prettyP $ Fork p cont = withCont cont $ do let prettyP = prettyP p
-                                           "{" <++> prettyP <++> "} &"
-                                             `ifMultiline`
-                                             vsep [ "{"
-                                                  , indent 2 $ prettyP
-                                                  , "} &"
-                                                  ]
-prettyP $ IfRand t End cont = withCont cont $ do let prettyT = prettyP t
-                                                 ifRandThen <++> prettyT <+> ";" <++> "fi"
-                                                   `ifMultiline`
-                                                   vsep [ ifRandThen
-                                                        , indent 2 prettyT
-                                                        , "fi"
-                                                        ]
+prettyP $ Fork p cont = withCont cont $ vsep [ "{"
+                                             , indent 2 $ prettyP p
+                                             , "} &"
+                                             ]
+prettyP $ IfRand End End cont = withCont cont $ vsep [ ifRandThen
+                                                     , indent 2 "true"
+                                                     , "fi"
+                                                     ]
+prettyP $ IfRand t End cont = withCont cont $ vsep [ ifRandThen
+                                                   , indent 2 $ prettyP t
+                                                   , "fi"
+                                                   ]
+prettyP $ IfRand End e cont = withCont cont $ vsep [ ifRandThen {dir=False}
+                                                   , indent 2 "true"
+                                                   , "else"
+                                                   , indent 2 $ prettyP e
+                                                   , "fi"
+                                                   ]
 prettyP $ IfRand t e cont = withCont cont $ vsep [ ifRandThen
                                                  , indent 2 $ prettyP t
                                                  , "else"
@@ -82,8 +86,8 @@ prettyP $ IfRand t e cont = withCont cont $ vsep [ ifRandThen
                                                  , "fi"
                                                  ]
 prettyP $ Exit (Just n) = "exit" <++> pretty (finToNat n)
-prettyP $ Exit Nothing = ""
-prettyP End      = ""
+prettyP $ Exit Nothing = "exit 0"
+prettyP End = ""
 
 export
 Pretty (P tl) where
