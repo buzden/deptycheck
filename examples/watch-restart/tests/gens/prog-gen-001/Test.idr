@@ -1,19 +1,13 @@
 module Test
 
-import Control.WatchRestart.Prog.Derive
+import Control.WatchRestart
 
 import Data.Fuel
 import Data.List.Lazy
 
-import Test.DepTyCheck.Gen
-
 import System.Random.Pure.StdGen
 
 %default total
-
-%hint
-someStrings : Gen MaybeEmpty String
-someStrings = forgetStructure $ pack <$> listOf {length=choose (1, 10)} (choose ('a', 'z'))
 
 main : IO ()
 main = do

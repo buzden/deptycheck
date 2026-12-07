@@ -2,6 +2,7 @@ module Control.WatchRestart.Prog
 
 import Data.Fin
 import Data.Fuel
+import Data.SortedSet
 
 import Test.DepTyCheck.Gen
 
@@ -42,6 +43,17 @@ concat (Fork x y) cont = Fork x $ concat y cont
 concat (IfRand x y z) cont = IfRand x y $ concat z cont
 concat (Exit ec) _ = Exit ec
 concat End cont = cont
+
+public export
+exitCodes : P tl -> SortedSet ExitCode
+exitCodes $ StdOut str cont = exitCodes cont
+exitCodes $ StdErr str cont = exitCodes cont
+exitCodes $ Sleep sec cont  = exitCodes cont
+exitCodes $ Fork x cont     = exitCodes cont
+exitCodes $ IfRand x y cont = (exitCodes x `union` exitCodes y) `union` exitCodes cont
+exitCodes $ Exit Nothing    = singleton 0
+exitCodes $ Exit (Just x)   = singleton x
+exitCodes End               = empty
 
 -----------------------
 --- Pretty-printing ---
