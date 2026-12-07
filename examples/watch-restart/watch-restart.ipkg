@@ -10,5 +10,7 @@ builddir = ".build"
 depends = deptycheck
         , prettier
 
-modules = Control.WatchRestart
-        , Control.WatchRestart.Derive
+modules = Control.WatchRestart.Match
+        , Control.WatchRestart.Match.Derive
+        , Control.WatchRestart.Prog
+        , Control.WatchRestart.Prog.Derive
