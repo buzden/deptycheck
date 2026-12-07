@@ -1,6 +1,10 @@
 module Control.WatchRestart
 
 import Data.Fin
+import Data.Fuel
+import Data.List
+
+import Test.DepTyCheck.Gen
 
 import Text.PrettyPrint.Bernardy
 
@@ -27,77 +31,74 @@ data P : (toplevel : Bool) -> Type where
   Exit : (n : Maybe ExitCode) -> P tl
   End  : P False
 
-concat : P tl -> P tl -> P tl
+export
+genP : Fuel -> (Fuel -> Gen MaybeEmpty String) => (tl : _) -> Gen MaybeEmpty $ P tl
+
+public export
+concat : P tl' -> P tl -> P tl
 concat (StdOut str x) cont = StdOut str $ concat x cont
 concat (StdErr str x) cont = StdErr str $ concat x cont
 concat (Sleep sec x) cont = Sleep sec $ concat x cont
 concat (Fork x y) cont = Fork x $ concat y cont
 concat (IfRand x y z) cont = IfRand x y $ concat z cont
-concat e@(Exit _) _ = e
+concat (Exit ec) _ = Exit ec
 concat End cont = cont
+
+public export
+data IsStdOut : P tl -> String -> P tl -> Type where
+  ItIsStdOut : IsStdOut (StdOut s cont) s cont
+
+public export
+data IsStdErr : P tl -> String -> P tl -> Type where
+  ItIsStdErr : IsStdErr (StdErr s cont) s cont
+
+public export
+data IsSleep : P tl -> Nat -> P tl -> Type where
+  ItIsSleep : IsSleep (Sleep t cont) t cont
+
+public export
+data IsIfRand : P tl -> (t, e : P False) -> P tl -> Type where
+  ItIsIfRand : IsIfRand (IfRand t e cont) t e cont
+
+public export
+data IsFork : P tl -> P True -> P tl -> Type where
+  ItIsFork : IsFork (Fork x cont) x cont
+
+public export
+data IsExit : P tl -> Maybe ExitCode -> Type where
+  ItIsExit : IsExit (Exit ec) ec
 
 -----------------------------
 --- Behaviour recognition ---
 -----------------------------
 
-namespace Event
-  public export
-  data Event
-    = StdOut String
-    | StdErr String
-    | Exit ExitCode
+public export
+data Matches : (stdout, stderr : List String) -> List (P True) -> Type where
 
-record ParallelPs where
-  constructor Parallel
-  parallel : List $ P True
+  StdOutHere : (idx : _) -> InBounds idx ps -> IsStdOut (index idx ps) s cont ->
+               Matches stdout stderr (replaceAt idx cont ps) -> Matches (s::stdout) stderr ps
 
-record State where
-  constructor Alternatives
-  alternatives : List ParallelPs
+  StdErrHere : (idx : _) -> InBounds idx ps -> IsStdErr (index idx ps) s cont ->
+               Matches stdout stderr (replaceAt idx cont ps) -> Matches stdout (s::stderr) ps
 
-Semigroup State where
-  Alternatives as <+> Alternatives bs = Alternatives $ as <+> bs
+  SleepHere : (idx : _) -> InBounds idx ps -> IsSleep (index idx ps) _ cont ->
+              Matches stdout stderr (replaceAt idx cont ps) -> Matches stdout (s::stderr) ps
 
-Monoid State where
-  neutral = Alternatives neutral
+  ForkHere : (idx : _) -> InBounds idx ps -> IsFork (index idx ps) l r ->
+             Matches stdout stderr (l::r::deleteAt idx ps) -> Matches stdout stderr ps
 
-empty : State
-empty = neutral
+  IfRandTrue : (idx : _) -> InBounds idx ps -> IsIfRand (index idx ps) t _ cont ->
+               Matches stdout stderr (replaceAt idx (t `concat` cont) ps) -> Matches stdout stderr ps
+  IfRandFalse : (idx : _) -> InBounds idx ps -> IsIfRand (index idx ps) t e cont ->
+                Matches stdout stderr (replaceAt idx (e `concat` cont) ps) -> Matches stdout stderr ps
 
-prepend : (P True -> P True) -> State -> State
-prepend f st = Alternatives $ st.alternatives <&> \pps => Parallel $ f <$> pps.parallel
+  Exits : (idx : _) -> InBounds idx ps -> IsExit (index idx ps) _ ->
+          Matches stdout stderr (deleteAt idx ps) -> Matches stdout stderr ps
 
-bind : (ParallelPs -> State) -> State -> State
-bind f st = Alternatives $ st.alternatives >>= alternatives . f
+  Empty : Matches [] [] []
 
-matchesEvent1 : List (Nat, Event) -> P True -> Maybe (List (Nat, Event), State)
-
-matchesEvent1 [] $ Sleep sec cont = matchesEvent1 [] cont
-matchesEvent1 ((t, ev)::tevs) $ Sleep sec cont = if sec > t then empty else matchesEvent1 ((t `minus` sec, ev)::tevs) cont
-
-matchesEvent1 tevs $ Fork x cont = Just (tevs, Alternatives $ pure $ Parallel [x, cont])
-matchesEvent1 tevs $ IfRand x y cont = Just (tevs, Alternatives ?matchesEvent1_rhs_7)
-
-matchesEvent1 ((t, StdOut str)::tevs) (StdOut str' cont) = if str == str' then matchesEvent1 tevs cont else empty
-matchesEvent1 ((t, StdErr str)::tevs) (StdErr str' cont) = if str == str' then matchesEvent1 tevs cont else empty
-matchesEvent1 tevs@((_, StdOut _)::_) (StdErr str' cont) = map (prepend $ StdErr str') <$> matchesEvent1 tevs cont
-matchesEvent1 tevs@((_, StdErr _)::_) (StdOut str' cont) = map (prepend $ StdOut str') <$> matchesEvent1 tevs cont
-matchesEvent1 [] (StdOut {}) = empty
-matchesEvent1 [] (StdErr {}) = empty
-matchesEvent1 ((_, Exit {})::tevs) (StdOut {}) = empty
-matchesEvent1 ((_, Exit {})::tevs) (StdErr {}) = empty
-
-matchesEvent1 ((t, Exit 0)::tevs) (Exit Nothing) = Just neutral
-matchesEvent1 ((t, Exit x)::tevs) (Exit (Just n)) = if x == n then Just neutral else empty
-matchesEvent1 _ (Exit {}) = Nothing
-
-matchesEvent : Nat -> Event -> ParallelPs -> State
-matchesEvent k x y = ?matchesEvent_rhs
-
-matchesEvents : List (Nat, Event) -> State -> Bool
-matchesEvents [] _ = True
-matchesEvents _ $ Alternatives [] = False
-matchesEvents tevs ps = ?matchesEvents_rhs_1
+export
+genM : Fuel -> (stdout, stderr : _) -> (p : _) -> Gen MaybeEmpty $ Matches stdout stderr p
 
 -----------------------
 --- Pretty-printing ---
