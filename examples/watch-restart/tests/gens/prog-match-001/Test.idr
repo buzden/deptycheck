@@ -50,7 +50,7 @@ main = do
     Right () <- writeFile progFileName progText
       | Left _ => putStrLn "ERROR: cannot write input"
 
-    MkRun2Res stdout stderr exitCode <- run2 "sh \{progFileName}"
+    MkRun2Res stdout stderr exitCode <- run2 "bash \{progFileName}"
     let stdout = lines stdout
     let stderr = lines stderr
     ignore $ removeFile progFileName
