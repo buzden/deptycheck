@@ -8,6 +8,7 @@ sourcedir = "src"
 builddir = ".build"
 
 depends = deptycheck
+        , fin-lizzie
         , prettier
 
 modules = Control.WatchRestart
@@ -15,3 +16,5 @@ modules = Control.WatchRestart
         , Control.WatchRestart.Match.Derive
         , Control.WatchRestart.Prog
         , Control.WatchRestart.Prog.Derive
+        , Control.WatchRestart.Restart
+        , Control.WatchRestart.Restart.Derive
