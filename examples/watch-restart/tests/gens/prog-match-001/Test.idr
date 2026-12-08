@@ -32,10 +32,14 @@ run2 cmd = do
   ignore $ removeFile errFileName
   pure $ MkRun2Res stdout stderr exitCode
 
+genF, matchF : Fuel
+genF = limit 4
+matchF = limit 20
+
 covering
 main : IO ()
 main = do
-  let ps = unGenTryN 1 !initStdGen $ genP (limit 10) True
+  let ps = unGenTryN 5 !initStdGen $ genP genF True
   Lazy.for_ ps $ \p => do
     putStrLn "-----------------------------"
     let exitCodes = fromList $ map (fromInteger . natToInteger . finToNat) $ Prelude.toList $ exitCodes p
@@ -55,7 +59,7 @@ main = do
       | False => putStrLn "ERROR: exit code \{show exitCode} is not in allowed exit codes \{show $ Prelude.toList exitCodes}"
     putStr "error code ok, "
 
-    let Just _ = head' $ unGenTryN 1 !initStdGen $ genM (limit 10) stdout stderr [p]
+    let Just _ = head' $ unGenTryN 1 !initStdGen $ genM matchF stdout stderr [p]
       | Nothing => do
         putStrLn "no match"
         putStrLn "---- program ----"
