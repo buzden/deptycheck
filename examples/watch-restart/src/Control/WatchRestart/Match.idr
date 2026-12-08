@@ -48,7 +48,7 @@ data Matches : (stdout, stderr : List String) -> List (P True) -> Type where
                Matches stdout stderr (replaceAt idx cont ps) -> Matches stdout (s::stderr) ps
 
   SleepHere : (idx : _) -> InBounds idx ps -> IsSleep (index idx ps) _ cont ->
-              Matches stdout stderr (replaceAt idx cont ps) -> Matches stdout (s::stderr) ps
+              Matches stdout stderr (replaceAt idx cont ps) -> Matches stdout stderr ps
 
   ForkHere : (idx : _) -> InBounds idx ps -> IsFork (index idx ps) l r ->
              Matches stdout stderr (l::r::deleteAt idx ps) -> Matches stdout stderr ps
