@@ -55,7 +55,7 @@ data Matches : (stdout, stderr : List String) -> List (P True) -> Type where
 
   IfRandTrue : (idx : _) -> InBounds idx ps -> IsIfRand (index idx ps) t _ cont ->
                Matches stdout stderr (replaceAt idx (t `concat` cont) ps) -> Matches stdout stderr ps
-  IfRandFalse : (idx : _) -> InBounds idx ps -> IsIfRand (index idx ps) t e cont ->
+  IfRandFalse : (idx : _) -> InBounds idx ps -> IsIfRand (index idx ps) _ e cont ->
                 Matches stdout stderr (replaceAt idx (e `concat` cont) ps) -> Matches stdout stderr ps
 
   Exits : (idx : _) -> InBounds idx ps -> IsExit (index idx ps) _ ->
