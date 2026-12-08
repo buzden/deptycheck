@@ -75,6 +75,7 @@ exit 17
       exit 23
     fi
     echo "qcgxaubtp"
+    exit 0
   else
     {
       echo "kuiwnwl"
@@ -86,6 +87,7 @@ exit 17
     {
       exit 0
     } &
+    exit 0
   fi
 } &
 sleep 5
@@ -116,6 +118,7 @@ sleep 5
     if [[ $(( RANDOM % 2 )) = 0 ]]; then
       echo "oayfze" >&2
       echo "y" >&2
+      exit 0
     else
       sleep 10
       sleep 10
@@ -171,6 +174,7 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
   } &
   echo "wksmgka"
   echo "zrlgdhyry" >&2
+  exit 0
 else
   echo "tfnxbak" >&2
   sleep 10
@@ -254,6 +258,7 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
               fi
               exit 36
             } &
+            exit 0
           fi
           if [[ $(( RANDOM % 2 )) = 0 ]]; then
             {
@@ -299,6 +304,7 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
           echo "uf"
         fi
         echo "lbpyomxu" >&2
+        exit 0
       fi
     fi
     {
@@ -308,14 +314,10 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
           echo "gymk" >&2
           {
             if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-              true
-            else
               exit 11
             fi
           } &
           if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-            true
-          else
             exit 71
           fi
         } &
@@ -403,8 +405,6 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
             echo "ggu" >&2
           else
             if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-              true
-            else
               exit 27
             fi
           fi
@@ -454,6 +454,7 @@ else
           else
             exit 0
           fi
+          exit 0
         else
           exit 0
         fi
@@ -484,6 +485,7 @@ else
         if [[ $(( RANDOM % 2 )) = 0 ]]; then
           if [[ $(( RANDOM % 2 )) = 0 ]]; then
             sleep 3
+            exit 0
           else
             if [[ $(( RANDOM % 2 )) = 0 ]]; then
               exit 0
@@ -496,6 +498,7 @@ else
           else
             sleep 5
           fi
+          exit 0
         fi
       fi
       if [[ $(( RANDOM % 2 )) = 0 ]]; then
@@ -521,8 +524,6 @@ else
           exit 24
         } &
         if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-          true
-        else
           exit 36
         fi
       fi
@@ -572,6 +573,7 @@ else
     sleep 8
   fi
   sleep 3
+  exit 0
 fi
 if [[ $(( RANDOM % 2 )) = 0 ]]; then
   echo "tuvlb" >&2
@@ -710,8 +712,6 @@ sleep 0
       sleep 8
       sleep 4
       if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-        true
-      else
         exit 108
       fi
     else
@@ -731,8 +731,6 @@ sleep 0
     echo "eovsblbq" >&2
     if [[ $(( RANDOM % 2 )) = 0 ]]; then
       if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-        true
-      else
         sleep 5
       fi
       {
@@ -740,6 +738,7 @@ sleep 0
       } &
     else
       sleep 6
+      exit 0
     fi
     exit 13
   } &
@@ -749,6 +748,7 @@ sleep 0
     echo "ol" >&2
   else
     echo "a" >&2
+    exit 0
   fi
   echo "ajhcao" >&2
   echo "nhltjqu"
@@ -799,8 +799,6 @@ echo "v" >&2
       exit 41
     } &
     if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-      true
-    else
       exit 8
     fi
   } &
@@ -839,6 +837,7 @@ echo "v" >&2
       {
         exit 0
       } &
+      exit 0
     fi
     echo "icvcrzbsmp"
   else
@@ -957,6 +956,7 @@ else
     else
       if [[ $(( RANDOM % 2 )) = 0 ]]; then
         echo "jlnog" >&2
+        exit 0
       else
         {
           echo "zdb"
@@ -975,6 +975,7 @@ else
         exit 119
       } &
       echo "nfuub" >&2
+      exit 0
     else
       sleep 5
     fi
@@ -988,6 +989,7 @@ else
       else
         exit 108
       fi
+      exit 0
     fi
     echo "xn"
   } &
@@ -1008,6 +1010,7 @@ else
   else
     echo "zeygnmnyqa"
   fi
+  exit 0
 fi
 {
   echo "ohovi"
@@ -1017,13 +1020,13 @@ fi
         echo "ozomypgve" >&2
         exit 12
       fi
+      exit 0
     else
       if [[ $(( RANDOM % 2 )) = 0 ]]; then
         if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-          true
-        else
           exit 0
         fi
+        exit 0
       fi
       echo "brbgqqz" >&2
     fi
@@ -1040,6 +1043,7 @@ fi
       exit 0
     fi
     sleep 7
+    exit 0
   fi
   {
     if [[ $(( RANDOM % 2 )) = 0 ]]; then
@@ -1069,6 +1073,7 @@ else
     sleep 2
   } &
   sleep 9
+  exit 0
 fi
 {
   sleep 5
@@ -1083,6 +1088,7 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
   {
     exit 42
   } &
+  exit 0
 else
   exit 30
 fi
@@ -1115,6 +1121,7 @@ echo "qqoqvyo"
         {
           exit 0
         } &
+        exit 0
       else
         echo "ddzhyf"
         exit 98
@@ -1137,6 +1144,7 @@ echo "qqoqvyo"
           if [[ $(( RANDOM % 2 )) = 0 ]]; then
             true
           fi
+          exit 0
         else
           echo "biuvvafil" >&2
           exit 83
@@ -1144,6 +1152,7 @@ echo "qqoqvyo"
         if [[ $(( RANDOM % 2 )) = 0 ]]; then
           true
         fi
+        exit 0
       fi
       sleep 6
       if [[ $(( RANDOM % 2 )) = 0 ]]; then
@@ -1153,9 +1162,11 @@ echo "qqoqvyo"
     } &
     sleep 7
     echo "itbifh" >&2
+    exit 0
   fi
   if [[ $(( RANDOM % 2 )) = 0 ]]; then
     echo "vegy"
+    exit 0
   else
     echo "iziomba"
     echo "djdwov" >&2
@@ -1167,6 +1178,7 @@ echo "qqoqvyo"
 echo "tjxwajvn"
 if [[ $(( RANDOM % 2 )) = 0 ]]; then
   echo "qdnubfrspl" >&2
+  exit 0
 else
   echo "fhqemyabs" >&2
   echo "bcitdvd"
@@ -1179,6 +1191,7 @@ sleep 7
   if [[ $(( RANDOM % 2 )) = 0 ]]; then
     if [[ $(( RANDOM % 2 )) = 0 ]]; then
       echo "obakjliyfb" >&2
+      exit 0
     fi
     echo "dc"
   else
@@ -1187,8 +1200,6 @@ sleep 7
   fi
   echo "z" >&2
   if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-    true
-  else
     exit 126
   fi
 } &
@@ -1205,8 +1216,6 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
       echo "cypbmaovro" >&2
       echo "sye" >&2
       if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-        true
-      else
         exit 37
       fi
       {
@@ -1222,6 +1231,7 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
       } &
       if [[ $(( RANDOM % 2 )) = 0 ]]; then
         echo "gj"
+        exit 0
       else
         exit 0
       fi
@@ -1245,6 +1255,7 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
   sleep 3
   echo "ecsnhc" >&2
   echo "fhswarpc"
+  exit 0
 else
   {
     sleep 8
@@ -1265,9 +1276,8 @@ else
       exit 9
     } &
     if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-      true
-    else
       sleep 9
+      exit 0
     fi
     echo "im"
   } &
@@ -1327,6 +1337,7 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
         else
           echo "blrwloa"
           sleep 4
+          exit 0
         fi
         {
           {
@@ -1381,16 +1392,13 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
         fi
         if [[ $(( RANDOM % 2 )) = 0 ]]; then
           sleep 4
+          exit 0
         else
           if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-            true
-          else
             exit 0
           fi
         fi
         if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-          true
-        else
           exit 58
         fi
       } &
@@ -1405,13 +1413,12 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
         sleep 8
       fi
       if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-        true
-      else
         exit 117
       fi
       exit 127
     } &
     echo "pbh"
+    exit 0
   else
     echo "uxl"
     sleep 10
@@ -1441,6 +1448,7 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
       {
         echo "gg"
       } &
+      exit 0
     fi
     echo "cslhhrr"
     echo "rnpdg" >&2
@@ -1486,8 +1494,6 @@ else
             fi
             {
               if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-                true
-              else
                 exit 78
               fi
             } &
@@ -1506,6 +1512,7 @@ else
           echo "tuguixod"
           if [[ $(( RANDOM % 2 )) = 0 ]]; then
             echo "p" >&2
+            exit 0
           else
             exit 0
           fi
@@ -1515,6 +1522,7 @@ else
         if [[ $(( RANDOM % 2 )) = 0 ]]; then
           echo "asqbjsuw"
           echo "nf"
+          exit 0
         else
           echo "thgwt" >&2
           sleep 2
@@ -1531,12 +1539,14 @@ else
             if [[ $(( RANDOM % 2 )) = 0 ]]; then
               true
             fi
+            exit 0
           else
             exit 66
           fi
         else
           sleep 5
           sleep 8
+          exit 0
         fi
         echo "xplscfz" >&2
         echo "cyypmgjede"
@@ -1673,11 +1683,13 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
       if [[ $(( RANDOM % 2 )) = 0 ]]; then
         exit 107
       fi
+      exit 0
     else
       exit 22
     fi
     if [[ $(( RANDOM % 2 )) = 0 ]]; then
       echo "fmypff"
+      exit 0
     else
       if [[ $(( RANDOM % 2 )) = 0 ]]; then
         if [[ $(( RANDOM % 2 )) = 0 ]]; then
@@ -1689,16 +1701,19 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
     fi
     sleep 1
     echo "hehas"
+    exit 0
   else
     echo "br"
     sleep 1
     exit 113
   fi
+  exit 0
 else
   echo "mapggwjzk"
   if [[ $(( RANDOM % 2 )) = 0 ]]; then
     echo "ererppzfze" >&2
     echo "wblqhb" >&2
+    exit 0
   else
     if [[ $(( RANDOM % 2 )) = 0 ]]; then
       {
@@ -1713,25 +1728,23 @@ else
       if [[ $(( RANDOM % 2 )) = 0 ]]; then
         true
       fi
+      exit 0
     else
       echo "swqakilmi" >&2
     fi
     if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-      true
-    else
       exit 0
     fi
   fi
   sleep 8
   {
     if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-      true
-    else
       exit 26
     fi
     exit 78
   } &
   echo "snomgjrfuf" >&2
+  exit 0
 fi
 sleep 4
 echo "y"
@@ -1748,8 +1761,6 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
   echo "cp" >&2
   echo "pnmy" >&2
   if ! [[ $(( RANDOM % 2 )) = 0 ]]; then
-    true
-  else
     sleep 9
     sleep 6
   fi
@@ -1758,10 +1769,12 @@ if [[ $(( RANDOM % 2 )) = 0 ]]; then
     {
       exit 0
     } &
+    exit 0
   else
     exit 26
   fi
   echo "idknlbhk"
+  exit 0
 else
   echo "agjgnvugk" >&2
   {
