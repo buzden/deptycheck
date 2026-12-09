@@ -247,6 +247,9 @@ export
       let consExpr = wrapImpls $ sig.targetType.args.length `minus` sig.givenParams.size
       `(Prelude.pure {f=Test.DepTyCheck.Gen.Gen _} ~consExpr)
 
+    -- Compute independent arguments
+    let independentArgs = map fst $ filter (null . argsDependsOn . snd) $ toList $ withIndex argsDeterms
+
     -- Derive constructor calling expression for given order of generation
     let genForOrder : List (Fin con.args.length) -> m TTImp
         -- ... state is the set of arguments that are already present (given or generated)
@@ -290,6 +293,11 @@ export
 
           -- Form an expression to call the subgen
           (subgenCall, reordering) <- callGen subsig subfuel $ snd <$> subgivens
+
+          -- Forget structure of an independent arg
+          let subgenCall = if genedArg `elem` independentArgs
+                             then varStr "forgetStructure" .$ subgenCall
+                             else subgenCall
 
           -- Form an expression of binding the result of subgen
           let genedArg:::subgeneratedArgs = genedArg:::subgeneratedArgs <&> bindVar . flip Vect.index bindNames
