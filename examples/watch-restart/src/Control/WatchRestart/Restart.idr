@@ -24,8 +24,8 @@ data MatchesR : (secOrig, secCurr : Nat) -> (stdout, stderr : List String) -> (p
   StdErrHere : (idx : _) -> InBounds idx ps -> (discr : IsStdErr (index idx ps) s cont) ->
                MatchesR secOrig secCurr stdout stderr po (replaceAt idx cont ps) -> MatchesR secOrig secCurr stdout (s::stderr) po ps
 
-  SleepHere : (idx : _) -> InBounds idx ps -> (discr : IsSleep (index idx ps) t cont) -> IsJust (natToFin t $ S secCurr) => (time : Fin _) ->
-              MatchesR secOrig (secCurr - time) stdout stderr po (replaceAt idx cont ps) ->
+  SleepHere : (idx : _) -> InBounds idx ps -> (discr : IsSleep (index idx ps) t cont) -> IsJust (natToFin t $ S secCurr) =>
+              MatchesR secOrig (secCurr - fromJust (natToFin t _)) stdout stderr po (replaceAt idx cont ps) ->
               MatchesR secOrig secCurr stdout stderr po ps
   SleepTimeout : (idx : _) -> InBounds idx ps -> (discr : IsSleep (index idx ps) t cont) -> Nothing = (natToFin t $ S secCurr) =>
                  MatchesR secOrig secOrig stdout stderr po po ->
