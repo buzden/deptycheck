@@ -12,7 +12,7 @@ import System.Random.Pure.StdGen
 %default total
 
 main : IO ()
-main = printLn $ not $ null $ unGenTryN 10 someStdGen $ genR (limit 10) 5
+main = printLn $ not $ null $ unGenTryN 10 someStdGen $ genR (limit 10) 0 5
   [ "a" ] [ "c" ]
     [ StdOut "a" $ StdErr "c" $ Sleep 6 $ StdOut "b" $ Exit Nothing
     ]
