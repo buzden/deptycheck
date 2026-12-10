@@ -1,0 +1,1126 @@
+User:
+Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit.
+
+Assistant:
+[Start thinking]
+
+The user wants a bash script with specific requirements. Let me break down what's needed:
+
+1. Takes a timeout value and a command as input arguments
+2. Runs the given command
+3. Prints stdout of command to stdout (passthrough)
+4. Prints stderr of command to stderr (passthrough)
+5. Exits successfully if command succeeds (exit 0)
+6. Fails preserving error code if command fails (exit with same code)
+7. Restarts the command with given timeout if command produces no output on stdout or stderr (silent timeout)
+8. At restart, must kill all subprocesses created by the command
+9. Must pass signal 15 (SIGTERM) to all processes run by the command, and finish itself afterwards (when script itself receives SIGTERM? Or when killing subprocesses? The wording says "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." This likely means when the script is terminated or when it decides to kill the command, it sends SIGTERM to the process group and then exits.)
+10. Must pass shellcheck
+11. Must be readable and tacit (concise, point-free style where possible, but readable)
+
+Let me think about the implementation details:
+
+Arguments: $1 = timeout (seconds), $2.. = command and args
+
+We need to:
+- Run command in background
+- Monitor for output on stdout/stderr
+- If no output for `timeout` seconds, kill process group and restart
+- If command exits, propagate exit code
+- Handle signals: pass SIGTERM to process group and exit
+
+Key challenges:
+- Detecting "no output on stdout or stderr" for timeout period
+- Killing all subprocesses (process group)
+- Passing through output in real-time
+- Shellcheck compliance
+
+Approach:
+Use a coproc or background process with file descriptors? Or use `timeout` command? But we need custom restart logic.
+
+Better approach:
+- Use `setsid` to create a new process group for the command
+- Run command, redirect stdout and stderr to temp files or pipes, and tee to actual stdout/stderr
+- Monitor the pipes for activity
+- If no activity for timeout seconds, kill the process group (kill -- -PID)
+- Restart
+
+Actually, a simpler approach using `stdbuf` and coproc? Or use named pipes?
+
+Let me think about a robust but concise implementation.
+
+We can do:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout_sec="${1:?usage: script timeout command...}"
+shift
+
+run_command() {
+    # Create new process group so we can kill all children
+    setsid "$@" &
+    local pid=$!
+    
+    # Wait for it, but we need to monitor output...
+}
+```
+
+But monitoring output while it's running is tricky in pure bash without tools like `inotifywait` or `select` on file descriptors.
+
+We can redirect stdout/stderr to temp files, and also tee them to the real stdout/stderr. Then in a loop, check if the temp files have been modified recently. If not for `timeout_sec` seconds, kill and restart.
+
+But shellcheck might complain about temp files, race conditions, etc.
+
+Alternative: Use `perl` or `python`? No, must be bash.
+
+Another approach: Use `timeout` command from coreutils repeatedly? But `timeout` kills after timeout regardless of output. We need to reset timeout on output.
+
+We could use a background "watchdog" that touches a file whenever there is output. But detecting output requires reading from pipes.
+
+Let's design with file descriptors:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout="${1:?missing timeout}"
+shift
+
+cleanup() {
+    # Kill process group if running
+    [[ -n "${pid:-}" ]] && kill -- "-$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+}
+trap 'cleanup; exit 15' TERM INT
+
+while true; do
+    # Use stdbuf to avoid buffering? Not necessary if command writes directly.
+    # Redirect to process substitution? No.
+    
+    # Create temp files for output capture
+    out_file=$(mktemp)
+    err_file=$(mktemp)
+    
+    # Start command in its own session/process group
+    setsid "$@" > >(tee "$out_file" >&2) 2> >(tee "$err_file" >&2) &
+    # Wait, this is wrong. tee >&2 sends stdout to stderr. We want stdout to stdout.
+    
+    # Actually:
+    # stdout: tee to stdout
+    # stderr: tee to stderr
+    # But process substitution runs tee in background, and we need to capture its PID too?
+    
+    # Better: redirect to files, and tail -f in background to pass through?
+    # Or use `tee` directly:
+    setsid "$@" > >(tee /dev/fd/3) 2> >(tee /dev/fd/4) 3>&1 4>&2 &
+    # This is getting messy with fd management.
+```
+
+Let's step back. We need:
+- Passthrough stdout and stderr
+- Detect silence (no output on either)
+- Kill process group on silence timeout
+- Restart
+- Propagate exit code on success/failure
+- Handle SIGTERM by forwarding to process group and exiting
+
+A clean way in bash:
+
+Use `mktemp` for output logs. Run command with output redirected to those logs, but also `tail -f` those logs to stdout/stderr in the background. Then monitor the logs for changes.
+
+But `tail -f` processes need to be cleaned up too.
+
+Or, use `coproc`? Bash coproc creates a coprocess with two pipes. But we need two pipes (stdout and stderr). We can only have one coproc.
+
+We could redirect stderr to stdout (2>&1) but then we can't distinguish them, though the requirement says print to stderr everything command prints to stderr. If we merge them, we lose the distinction. But maybe we can use `2>&1` and then it all goes to stdout? No, requirement is strict: stdout to stdout, stderr to stderr.
+
+We can use `tee` with process substitution:
+
+```bash
+setsid "$@" > >(tee -a "$out_log" >&1) 2> >(tee -a "$err_log" >&2) &
+cmd_pid=$!
+```
+
+Wait, `tee -a "$out_log" >&1` writes to log and to stdout (fd 1). But inside process substitution, `>&1` refers to the script's stdout. Yes.
+
+But we need to wait for the tee processes to finish writing before checking logs? Or we can just check log file modification times.
+
+However, there's a race: command might write to pipe, tee might not have flushed yet. But for practical purposes, checking mtime of log files with a sleep loop is acceptable.
+
+But we need to kill all subprocesses of the command. `setsid` creates a new session, so the command is the process group leader. `kill -- -$pid` kills the group. But the tee processes are children of the script, not in the command's process group (they are in the script's process group). So killing the command's group won't kill tee. But tee will die when its pipe closes (when command dies). If we kill the command group, the pipes close, tee gets EOF and exits. Good.
+
+Now, the watchdog loop:
+
+```bash
+while true; do
+    out_log=$(mktemp)
+    err_log=$(mktemp)
+    
+    setsid "$@" > >(tee -a "$out_log" >&1) 2> >(tee -a "$err_log" >&2) &
+    pid=$!
+    
+    # Wait for command to exit or timeout due to silence
+    silent=0
+    last_activity=$(date +%s)
+    
+    while kill -0 "$pid" 2>/dev/null; do
+        # Check if logs have been modified recently
+        now=$(date +%s)
+        # Get latest mtime of the two logs
+        latest=0
+        for f in "$out_log" "$err_log"; do
+            if [[ -f "$f" ]]; then
+                mtime=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+                (( mtime > latest )) && latest=$mtime
+            fi
+        done
+        if (( latest > last_activity )); then
+            last_activity=$latest
+            silent=0
+        elif (( now - last_activity >= timeout )); then
+            silent=1
+            break
+        fi
+        sleep 0.2
+    done
+    
+    # Wait for command to finish and get exit code
+    wait "$pid" 2>/dev/null
+    exit_code=$?
+    
+    # Clean up tee processes? They should be done.
+    # But wait for them to avoid broken pipe messages?
+    
+    if (( silent )); then
+        kill -- "-$pid" 2>/dev/null || true
+        # Wait a bit, then maybe kill -9?
+        wait "$pid" 2>/dev/null || true
+        # Restart loop
+        continue
+    else
+        # Propagate exit code
+        rm -f "$out_log" "$err_log"
+        exit "$exit_code"
+    fi
+done
+```
+
+Wait, `wait "$pid"` after `kill -- "-$pid"` might return immediately or after. But if we kill the group, the command dies. Then we loop and restart.
+
+But there's an issue: when the command finishes successfully, we exit with its code. But what if the command exits quickly and we haven't detected output? The `while kill -0` loop will exit when pid is gone. Then `wait` gets the code. If there was output before exit, `last_activity` is recent, so `silent` is 0, and we exit with code. If no output and it exits quickly, `silent` might be 1 if `now - last_activity >= timeout`. But if it exits quickly (less than timeout), `now - last_activity` will be less than timeout, so silent=0. Good.
+
+However, if the command produces output, then exits, and we check after exit: `latest` is the mtime when output was written. `now` is current time. If the command exited just now, `now - latest` is small, so silent=0. Good.
+
+But there's a race: the `while kill -0` loop checks if pid is alive. Between the check and the body, the process might die. That's fine.
+
+Shellcheck issues:
+- `set -euo pipefail` with `kill -0` in while condition: if pid doesn't exist, `kill -0` returns non-zero, which under `set -e` might cause exit? Actually in a `while` condition, `set -e` is disabled for the condition. So it's fine.
+- `stat -c %Y` is GNU-specific. On macOS it's `stat -f %m`. The user didn't specify OS, but shellcheck doesn't check portability beyond syntax. However, to be safe, maybe use a different approach? Or just use GNU stat since it's a bash script likely on Linux. But shellcheck might not complain about `stat`.
+- `mktemp` usage is fine.
+- `(( mtime > latest ))` might return 1 if false, causing `set -e` to exit? In bash, arithmetic commands in `(( ))` return status 1 if expression evaluates to 0. Under `set -e`, this can be problematic. We should use `if (( mtime > latest )); then` or `latest=$mtime` with `|| true`. Actually `(( mtime > latest )) && latest=$mtime` is safer: if false, the `&&` short circuits and the overall status is 1? No, `cmd1 && cmd2` returns status of cmd2 if cmd1 succeeds, else status of cmd1. If cmd1 is `(( false ))`, it returns 1, and `&&` doesn't run cmd2, and the whole list returns 1. Under `set -e`, a simple command list that returns non-zero causes exit, unless it's part of `&&` or `||` or `if`/`while`. Actually `set -e` does not exit if the command is part of a `&&` or `||` list, except the last command? Let's recall: `set -e` is disabled for commands in `if`, `while`, `until`, `&&`, `||` lists (except the last in a pipeline?). Actually the Bash manual: "The shell does not exit if the command that fails is ... part of any command executed in a && or || list except the command following the final && or ||". So `(( mtime > latest )) && latest=$mtime` is safe because the failing command is not the last in the `&&` list? Wait, `latest=$mtime` is the last. If `((...))` fails, the list returns 1, but it's a `&&` list, so `set -e` is disabled for the whole list? I think `set -e` is disabled for the entire `&&`/`||` list. Yes.
+
+But `latest=0` then `(( mtime > latest )) && latest=$mtime` should be fine.
+
+Signal handling:
+"This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+This means when the script receives SIGTERM, it should forward SIGTERM to the command's process group, then exit. We can trap TERM and INT.
+
+```bash
+cleanup() {
+    local sig=${1:-TERM}
+    [[ -n "${pid:-}" ]] && kill "-$pid" "$sig" 2>/dev/null || true
+    # Wait for children? Maybe not necessary but good.
+    exit 15 # or 143 (128+15)?
+}
+trap 'cleanup TERM' TERM
+trap 'cleanup INT' INT
+```
+
+But the requirement says "finish itself afterwards" with signal 15? Or just finish after passing signal 15. I'll have it exit with 143 (128+15) or just 0? Usually scripts exit with 143 when killed by SIGTERM. But the requirement says "pass signal 15 to all processes run by the given command, and finish itself afterwards." It doesn't specify exit code. I'll make it exit with 143 to be standard, or maybe just exit 0? Let's do `exit 143` to indicate termination by SIGTERM. Actually if we trap TERM and then exit, the exit code is whatever we specify. I'll use `exit 143`.
+
+Wait, but the requirement also says "This script must fail preserving the error code if the given command fails." That's about command failure, not signal.
+
+Now, "tacit" style. Tacit programming means avoiding explicit argument names where possible, using combinators. In bash, this is hard. But we can write it concisely, using minimal variables, point-free where possible.
+
+"Readable and tacit" seems contradictory but means clean, idiomatic, not overly verbose.
+
+Let's refine the script:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 2 )); then
+    echo "usage: $0 timeout command [args...]" >&2
+    exit 64
+fi
+
+timeout_sec=$1
+shift
+
+cleanup() {
+    [[ -n "${pid:-}" ]] && kill -TERM -- "-$pid" 2>/dev/null || true
+    exit 143
+}
+trap cleanup TERM INT
+
+while true; do
+    out_log=$(mktemp)
+    err_log=$(mktemp)
+
+    setsid "$@" > >(tee -a "$out_log" >&1) 2> >(tee -a "$err_log" >&2) &
+    pid=$!
+
+    last_activity=$(date +%s)
+    silent=0
+
+    while kill -0 "$pid" 2>/dev/null; do
+        now=$(date +%s)
+        latest=0
+        for f in "$out_log" "$err_log"; do
+            [[ -f "$f" ]] || continue
+            mtime=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+            (( mtime > latest )) && latest=$mtime
+        done
+
+        if (( latest > last_activity )); then
+            last_activity=$latest
+        elif (( now - last_activity >= timeout_sec )); then
+            silent=1
+            break
+        fi
+
+        sleep 0.2
+    done
+
+    wait "$pid" 2>/dev/null || true
+    exit_code=$?
+
+    # Ensure tee processes have exited
+    # (they should when pipes close)
+
+    if (( silent )); then
+        kill -TERM -- "-$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        rm -f "$out_log" "$err_log"
+        continue
+    fi
+
+    rm -f "$out_log" "$err_log"
+    exit "$exit_code"
+done
+```
+
+Wait, `exit_code=$?` after `wait`. But if `wait` is called on a pid that was already reaped or doesn't exist, it returns 127. But we just waited in the loop until kill -0 failed, then we call wait. Should be fine. However, `wait` might return the exit code of the process. But if the process was killed by signal, `wait` returns 128+signal. That's okay, we propagate it.
+
+But there's a problem: the `tee` processes are background children of the script. When we `wait "$pid"`, we only wait for the command. The tee processes might still be running briefly, writing to logs. If we `rm -f` the logs immediately, tee might write to a deleted file (fine on Linux) or if we restart and create new logs with same names? mktemp creates unique names, so no conflict. But tee might keep running. When the script exits, they get SIGHUP? Not necessarily. They might linger. We should wait for them or kill them.
+
+How to get tee PIDs? Process substitution doesn't give us PIDs easily. We could avoid tee and use a different passthrough method.
+
+Alternative passthrough: Use `tail -f` on the logs in background, and redirect command output directly to logs.
+
+```bash
+setsid "$@" > "$out_log" 2> "$err_log" &
+pid=$!
+tail -f "$out_log" >&1 &
+tail_pid_out=$!
+tail -f "$err_log" >&2 &
+tail_pid_err=$!
+```
+
+Then when command dies, kill the tails. This is cleaner because we have the PIDs.
+
+But `tail -f` might not show existing content immediately? It does. But if the file doesn't exist yet, `tail -f` waits. Since we create it with mktemp, it exists (empty). Good.
+
+Let's use this approach:
+
+```bash
+out_log=$(mktemp)
+err_log=$(mktemp)
+
+setsid "$@" > "$out_log" 2> "$err_log" &
+pid=$!
+
+tail -f "$out_log" >&1 &
+out_tail=$!
+tail -f "$err_log" >&2 &
+err_tail=$!
+
+# monitor loop...
+```
+
+When done:
+```bash
+kill "$out_tail" "$err_tail" 2>/dev/null || true
+wait "$out_tail" "$err_tail" 2>/dev/null || true
+```
+
+This is cleaner and shellcheck-friendly.
+
+Now, monitoring silence: we check mtime of out_log and err_log.
+
+But `date +%s` and `stat -c %Y` are external calls in a tight loop. Might be okay. We can optimize by using `[[ "$out_log" -nt "$marker" ]]`? Not exactly.
+
+We can use a marker file: `touch -d "$timeout_sec seconds ago" marker` and check if logs are newer than marker? But timeout resets on output.
+
+Actually, simpler: use `find "$out_log" "$err_log" -mmin -"$timeout"` but timeout is in seconds, and find uses minutes.
+
+We can just use the `date`/`stat` approach.
+
+To avoid `set -e` issues with `stat`, use `|| true`.
+
+Now, shellcheck specific issues:
+- `SC2086`: double quote variables to prevent globbing. We will.
+- `SC2155`: declare and assign separately? `local` not used outside functions. We can avoid `local` since not in function? But we are in main script. `declare` is fine but shellcheck likes `local` in functions. We can just assign.
+- `SC2034`: unused variables. We need to use all variables.
+- `SC2086`: `kill -TERM -- "-$pid"` - quoting is fine.
+- `SC2124`: `shift` with no args? We check `$# < 2` first.
+
+Let's think about `tacit` requirement. The user wants the code to be readable and tacit. In bash, tacit means using pipelines and avoiding named variables where possible. But this script inherently needs state (pid, logs, timeout). We can keep it concise.
+
+Maybe we can wrap the run logic in a function and use recursion? Or a while loop is fine.
+
+Let's draft the final script carefully:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 2 )); then
+    printf 'usage: %s timeout command [args...]\n' "$0" >&2
+    exit 64
+fi
+
+timeout_sec=$1
+shift
+
+cleanup() {
+    [[ -n "${pid:-}" ]] && kill -TERM -- "-$pid" 2>/dev/null || true
+    exit 143
+}
+trap cleanup TERM INT
+
+run_once() {
+    local out_log err_log pid out_tail err_tail now latest mtime last_activity silent exit_code
+
+    out_log=$(mktemp)
+    err_log=$(mktemp)
+
+    setsid "$@" > "$out_log" 2> "$err_log" &
+    pid=$!
+
+    tail -f "$out_log" >&1 &
+    out_tail=$!
+    tail -f "$err_log" >&2 &
+    err_tail=$!
+
+    last_activity=$(date +%s)
+    silent=0
+
+    while kill -0 "$pid" 2>/dev/null; do
+        now=$(date +%s)
+        latest=0
+        for f in "$out_log" "$err_log"; do
+            [[ -f "$f" ]] || continue
+            mtime=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+            (( mtime > latest )) && latest=$mtime
+        done
+
+        if (( latest > last_activity )); then
+            last_activity=$latest
+        elif (( now - last_activity >= timeout_sec )); then
+            silent=1
+            break
+        fi
+
+        sleep 0.2
+    done
+
+    kill "$out_tail" "$err_tail" 2>/dev/null || true
+    wait "$out_tail" "$err_tail" 2>/dev/null || true
+
+    wait "$pid" 2>/dev/null || true
+    exit_code=$?
+
+    rm -f "$out_log" "$err_log"
+
+    if (( silent )); then
+        return 1
+    fi
+
+    return "$exit_code"
+}
+
+while run_once "$@"; do
+    :
+done
+
+# If we get here, the last run was silent and needs restart?
+# Wait, run_once returns 1 on silent, non-zero on failure? 
+# We want: if command succeeds (exit 0), exit 0.
+# If command fails (exit non-zero), exit with that code.
+# If silent, restart.
+```
+
+This is getting complicated with return codes. Let's simplify:
+
+The main loop:
+
+```bash
+while true; do
+    # run command, capture result
+    result=$(run_once "$@") # can't capture exit code easily
+done
+```
+
+Better: keep it in the main loop without function to avoid return code juggling. Or use function and check `$?`.
+
+```bash
+run_command() {
+    # returns 0 if command succeeded and we should exit
+    # returns 1 if silent and we should restart
+    # returns N (2-255) if command failed with N-1? No.
+}
+```
+
+Actually, let's just inline everything in the while loop. It's more readable for this level of complexity.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 2 )); then
+    printf 'usage: %s timeout command [args...]\n' "$0" >&2
+    exit 64
+fi
+
+timeout_sec=$1
+shift
+
+pid=''
+cleanup() {
+    [[ -n "$pid" ]] && kill -TERM -- "-$pid" 2>/dev/null || true
+    exit 143
+}
+trap cleanup TERM INT
+
+while true; do
+    out_log=$(mktemp)
+    err_log=$(mktemp)
+
+    setsid "$@" > "$out_log" 2> "$err_log" &
+    pid=$!
+
+    tail -f "$out_log" >&1 &
+    out_tail=$!
+    tail -f "$err_log" >&2 &
+    err_tail=$!
+
+    last_activity=$(date +%s)
+    silent=0
+
+    while kill -0 "$pid" 2>/dev/null; do
+        now=$(date +%s)
+        latest=0
+        for f in "$out_log" "$err_log"; do
+            [[ -f "$f" ]] || continue
+            mtime=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+            (( mtime > latest )) && latest=$mtime
+        done
+
+        if (( latest > last_activity )); then
+            last_activity=$latest
+        elif (( now - last_activity >= timeout_sec )); then
+            silent=1
+            break
+        fi
+
+        sleep 0.2
+    done
+
+    kill "$out_tail" "$err_tail" 2>/dev/null || true
+    wait "$out_tail" "$err_tail" 2>/dev/null || true
+
+    wait "$pid" 2>/dev/null || true
+    exit_code=$?
+
+    rm -f "$out_log" "$err_log"
+
+    if (( silent )); then
+        kill -TERM -- "-$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        continue
+    fi
+
+    exit "$exit_code"
+done
+```
+
+Wait, there's a problem: `pid` is set in the loop. If the script receives TERM during the first iteration, `cleanup` uses `pid`. But if TERM arrives before `pid` is set, `[[ -n "$pid" ]]` is false. Good.
+
+But when we `continue` after silent, `pid` still holds the old pid. We should probably unset it or set it to the new one. It gets overwritten at the top of the loop. But `cleanup` might fire between iterations. If it fires after `continue` but before new `pid` is set, `pid` still holds old pid which might be dead. `kill -TERM -- "-$pid"` on a dead group is harmless. So okay.
+
+However, `setsid` might not be available? It's in util-linux, usually available. Shellcheck doesn't check for command existence.
+
+`sleep 0.2` - GNU sleep supports fractional seconds. POSIX sleep doesn't. But bash on Linux usually has GNU coreutils. Shellcheck might warn about `sleep 0.2`? SC2039? No, shellcheck doesn't care about sleep fractional. But for portability, maybe use integer seconds? The requirement says "given timeout" which could be fractional? Probably not. Let's assume integer seconds to be safe and use `sleep 1`. But then the detection granularity is 1 second. That's fine.
+
+If we use `sleep 1`, then `now - last_activity >= timeout_sec` works with integers. Let's use `sleep 1` for portability and simplicity.
+
+But if timeout is 1 second, and we sleep 1, we might detect slightly late. Acceptable.
+
+Now, `stat -c %Y` is GNU. On macOS/BSD, `stat -f %m`. Since the user didn't specify, and shellcheck is the main linter, I'll use GNU stat but maybe add a comment? Or use a portable approach?
+
+We can avoid `stat` by using `find`:
+
+```bash
+if find "$out_log" "$err_log" -newermt "@$last_activity" | grep -q .; then
+```
+
+But that's heavier.
+
+Or use a touch file approach: create a reference file `timeout_marker` with timestamp `last_activity`, then check if logs are newer. But `last_activity` changes.
+
+Actually, we can do:
+
+```bash
+marker=$(mktemp)
+touch -d "@$last_activity" "$marker"
+if [[ "$out_log" -nt "$marker" || "$err_log" -nt "$marker" ]]; then
+    ...
+fi
+```
+
+But `-nt` compares mtime. `touch -d "@$last_activity"` sets the marker's mtime. Then if either log is newer than marker, there was activity. This avoids `stat` and `date` in the loop (except to update last_activity).
+
+But we still need `date +%s` to get `now` for updating `last_activity`? Actually, if we detect activity, we can just `touch` the marker to now, or set `last_activity` to `now`. We can use `date +%s` only when activity is detected, not every loop. Or we can use `touch` on the logs themselves? No, we shouldn't modify them.
+
+Let's stick with `date +%s` and `stat -c %Y` but guard `stat` with `|| true`. Shellcheck won't complain about GNU-isms.
+
+Actually, shellcheck might not be installed by the user to check, but they want the code to pass it. We should avoid obvious issues.
+
+Let's consider `SC2039`: `[[ -f "$f" ]]` is POSIX? `[[` is bash-specific, but shebang is bash, so fine.
+
+`SC2128`: expanding array? Not using arrays.
+
+`SC2086`: `kill -TERM -- "-$pid"` - the `--` is good, but `$pid` is quoted. Good.
+
+`SC2046`: `$(mktemp)` - fine.
+
+`SC2155`: `local` and assignment in same line - we aren't using functions with local, so fine. But if we use a function, we should separate.
+
+I think inlining is fine.
+
+One issue: `tail -f "$out_log" >&1 &` - if the command produces a lot of output quickly, `tail` might buffer? `tail -f` should stream.
+
+Another issue: when we `kill "$out_tail" "$err_tail"`, `tail` might die, but if it's in the middle of writing, we might lose the last bit? No, the command already died (we exited the `while kill -0` loop), so all output has been written to the log files. `tail` has already output it. We just need to stop `tail` from following.
+
+But wait: `tail -f` stays open. After command dies, we kill tail. The log files still have the content. But we already streamed it. We don't need the files anymore, we `rm -f` them.
+
+Now, what if the command exits immediately with no output? Then `last_activity` is set to start time. `now - last_activity` will quickly exceed `timeout_sec` only if the command takes longer than timeout to exit. But if it exits immediately, the `while kill -0` loop ends almost immediately. Then `silent` is 0 because we broke out of the loop due to process death, not due to timeout. `exit_code` is the command's code. We exit with it. Good.
+
+But what if the command runs for a long time with no output? Then `now - last_activity >= timeout_sec` triggers `silent=1`, we break. Then we kill the process group, wait, and `continue` to restart. Good.
+
+What if the command produces output sporadically, with gaps larger than timeout? Then it restarts. That's per requirement: "restart ... if the given command does not put anything to its stdout or stderr" for the given timeout.
+
+Now, the requirement: "At restart this script must end all subprocesses created with the given command." We do `kill -TERM -- "-$pid"` which kills the process group (all subprocesses in the session created by `setsid`). Good.
+
+"This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." This is done in `cleanup` trap: `kill -TERM -- "-$pid"` then `exit 143`. But what about when we decide to restart due to silence? We also send TERM to the group. Good.
+
+Wait, the trap says `exit 143`. But if the script receives SIGTERM while waiting in `sleep`, the trap runs, kills the group, exits. Good.
+
+But there's a subtlety: if we are in the silent restart path, we send TERM to the group. The command might not die immediately. We `wait "$pid"`. Then we loop. But `tail` processes were already killed. Good.
+
+One more issue: `wait "$pid" 2>/dev/null || true` - if `pid` is not a child of the current shell? `setsid` forks, so the command is a child of the script. `wait` works. But if we already reaped it? `wait` returns non-zero. `|| true` handles it.
+
+`exit_code=$?` after `wait "$pid"`. If `wait` fails because process already reaped, `$?` is 127. But we only call `wait` once after the loop. The process hasn't been reaped yet because we haven't called wait on it. The `while kill -0` doesn't reap. So `wait` should return the actual exit code.
+
+But what about the `tail` processes? We wait on them before waiting on `pid`. That's fine.
+
+Now, the `cleanup` function references `pid`. But `pid` is set in the loop. If TERM arrives before `pid` is set, it's empty. If it arrives after, it kills the group. But what if we are in the silent restart path and have already killed the group? Then `pid` might refer to a dead group. `kill` on dead group is harmless.
+
+However, after `continue`, `pid` is still the old pid until the top of loop sets a new one. If TERM arrives then, it kills the old (dead) group. Fine.
+
+But there's a bug: `pid` is global and not reset. If the command exits normally and we `exit "$exit_code"`, the trap doesn't run because we exit normally. Good.
+
+Now, is `exit 143` correct? The requirement says "finish itself afterwards" after passing signal 15. It doesn't say what exit code. 143 is standard for "terminated by SIGTERM". I'll use it. Or maybe `exit 0`? No, 143 is more correct.
+
+But shellcheck might complain about `exit 143` in a trap? No.
+
+Let's check shellcheck for `kill -TERM -- "-$pid"`. If `pid` is empty, `-- "-"` is passed to kill, which might error. But we guard with `[[ -n "$pid" ]]`.
+
+Now, let's think about "tacit". The script uses many variables. Can we make it more tacit?
+
+Tacit in bash could mean using `$@` directly, avoiding unnecessary variable names. But we need `timeout_sec`. We can use `$1` and `shift`. We can avoid `out_log`, `err_log` by using process substitution and `coproc`? But we already decided on temp files.
+
+Maybe we can reduce variables:
+
+```bash
+timeout_sec=$1; shift
+```
+
+That's fine.
+
+Let's refine the script to be cleaner and more shellcheck-compliant.
+
+Potential shellcheck warnings:
+- `SC2086`: `wait "$out_tail" "$err_tail"` is fine.
+- `SC2086`: `stat -c %Y "$f"` is fine.
+- `SC2034`: `exit_code` is used. `out_tail`, `err_tail` used.
+- `SC2155`: not applicable.
+- `SC2046`: not applicable.
+- `SC2086`: `kill -0 "$pid"` is fine.
+- `SC2124`: not applicable.
+
+One thing: `(( mtime > latest )) && latest=$mtime` - under `set -e`, if `mtime` is empty (stat fails), arithmetic treats empty as 0? `(( 0 > latest ))` is fine. `stat` might fail if file disappears between `[[ -f ]]` and `stat`. We guard with `|| echo 0`.
+
+But `mtime=$(stat ... || echo 0)` - if `stat` fails, `mtime` is "0". Good.
+
+However, `set -e` with command substitution: if `stat` fails, the `|| echo 0` makes the substitution succeed. Good.
+
+What about `(( now - last_activity >= timeout_sec ))` - if any variable is empty, arithmetic treats as 0. But they are all set.
+
+`sleep 1` - if `sleep` is interrupted by signal, it returns non-zero. Under `set -e`, that would exit. But the trap handles TERM. If `sleep` is interrupted by TERM, the trap runs and exits. If `sleep` returns non-zero for other reasons? `sleep 1` shouldn't fail. But to be safe: `sleep 1 || true`. Actually, if a signal arrives, bash runs the trap and then the `sleep` might be interrupted. The trap calls `exit`, so we never return to `sleep`. So `set -e` on `sleep` is not an issue because we exit in trap.
+
+But what if `sleep` is interrupted by a signal that we don't trap? Only TERM and INT are trapped. Others would terminate the script without cleanup. That's probably acceptable, or we could trap more. The requirement only mentions signal 15.
+
+Now, let's consider the usage message. `exit 64` is `sysexits` for usage error. Shellcheck might not care.
+
+Let's write the final version. I'll add comments for readability but keep it concise.
+
+Wait, one more requirement: "This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr."
+
+Using `tail -f` on the log files works, but there is a subtle issue: if the command writes to stdout, it goes to `out_log`. `tail -f "$out_log" >&1` prints it to stdout. Same for stderr. Good.
+
+But what about the order? If the command writes interleaved stdout and stderr, `tail` on two separate files might interleave differently than the original because of scheduling. But that's unavoidable without multiplexing. The requirement doesn't demand perfect interleaving preservation, just that everything is printed to the respective stream.
+
+Another approach: use `tee` with process substitution as I considered earlier, which preserves order better because it's in the same process pipeline? Actually, process substitution `>(tee ...)` runs tee in background, so ordering might still be subject to scheduling. But `tail -f` is fine.
+
+Let's think about `setsid`. It creates a new session. The command becomes process group leader. `kill -- "-$pid"` kills the group. But does it kill grandchildren? Yes, if they are in the same process group. If the command forks and children don't create new process groups, they are in the same group. If they call `setsid` themselves, they escape. But the requirement says "all subprocesses created with the given command". Usually means direct children and their descendants in the same process group. `setsid` + `kill -group` is the standard way.
+
+Now, `tail -f` might not exit immediately when killed? `kill` sends TERM, `tail` should exit. `wait` reaps it.
+
+I think the script is solid. Let me write it out.
+
+One concern: `tail -f` on a file that is being written to by another process. When the process dies, `tail -f` keeps running. We kill it. But there might be a brief moment where `tail` hasn't flushed the last bytes? `tail` reads and writes to stdout. Since stdout is a pipe or terminal, it should be fine. The bytes are already in the log file; `tail` reads them and writes to stdout. If we kill `tail` after the process dies, all bytes have already been read by `tail`? Not necessarily; `tail` might have buffered. But `tail -f` usually writes as it reads. To be safe, we could `cat` the remainder of the logs after killing tail, but that's extra complexity. I think it's fine.
+
+Alternatively, avoid `tail` and use `tee` in process substitution, which writes directly. Then we don't need `tail` processes. But we need to monitor logs. We can still write to logs via `tee`.
+
+```bash
+setsid "$@" > >(tee -a "$out_log" >&1) 2> >(tee -a "$err_log" >&2) &
+pid=$!
+```
+
+Then we don't need `tail`. But we need to wait for tee to finish? When command dies, the pipe closes, tee exits. But there might be a race where tee hasn't finished writing to the log when we check mtime. However, we check mtime while command is running. When command dies, we break out, then we can `wait` for tee? But we don't have tee PIDs. We could use `wait` for all background jobs? But `pid` is the command. Tee are also background jobs. `wait` without args waits for all. But we want the command's exit code specifically.
+
+This is getting complicated. The `tail` approach is more straightforward for capturing exit code.
+
+Actually, we can do:
+
+```bash
+setsid "$@" > "$out_log" 2> "$err_log" &
+pid=$!
+cat "$out_log" >&1 &
+cat_pid_out=$!
+cat "$err_log" >&2 &
+cat_pid_err=$!
+```
+
+But `cat` on a file that is growing will just output existing content and exit. It won't follow. So we need `tail -f`.
+
+Okay, I'll stick with `tail -f`.
+
+Let's finalize the script:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 2 )); then
+    printf 'usage: %s timeout command [args...]\n' "$0" >&2
+    exit 64
+fi
+
+timeout_sec=$1
+shift
+
+pid=''
+
+cleanup() {
+    [[ -n "$pid" ]] && kill -TERM -- "-$pid" 2>/dev/null || true
+    exit 143
+}
+trap cleanup TERM INT
+
+while true; do
+    out_log=$(mktemp)
+    err_log=$(mktemp)
+
+    setsid "$@" > "$out_log" 2> "$err_log" &
+    pid=$!
+
+    tail -f "$out_log" >&1 &
+    out_tail=$!
+    tail -f "$err_log" >&2 &
+    err_tail=$!
+
+    last_activity=$(date +%s)
+    silent=0
+
+    while kill -0 "$pid" 2>/dev/null; do
+        now=$(date +%s)
+        latest=0
+
+        for f in "$out_log" "$err_log"; do
+            [[ -f "$f" ]] || continue
+            mtime=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+            (( mtime > latest )) && latest=$mtime
+        done
+
+        if (( latest > last_activity )); then
+            last_activity=$latest
+        elif (( now - last_activity >= timeout_sec )); then
+            silent=1
+            break
+        fi
+
+        sleep 1
+    done
+
+    kill "$out_tail" "$err_tail" 2>/dev/null || true
+    wait "$out_tail" "$err_tail" 2>/dev/null || true
+
+    wait "$pid" 2>/dev/null || true
+    exit_code=$?
+
+    rm -f "$out_log" "$err_log"
+
+    if (( silent )); then
+        kill -TERM -- "-$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        continue
+    fi
+
+    exit "$exit_code"
+done
+```
+
+Wait, there's a logical issue: if the command exits on its own, we break out of the inner `while kill -0` loop. Then `silent` is 0 (unless it timed out exactly as it exited, which is unlikely). Then we exit with `exit_code`. Good.
+
+If the command is silent for `timeout_sec`, `silent=1`, we break. Then we kill tails, wait, then `wait "$pid"` - but the process is still running! Because we broke out of the loop while it was still alive. So `wait "$pid"` will block until it dies. But we haven't killed it yet! We kill it after `wait` in the silent block? Let's look:
+
+```bash
+    kill "$out_tail" "$err_tail" ...
+    wait "$out_tail" "$err_tail" ...
+
+    wait "$pid" 2>/dev/null || true   # This blocks because pid is still alive!
+    exit_code=$?
+
+    rm -f ...
+
+    if (( silent )); then
+        kill -TERM -- "-$pid" ...    # Too late, we already waited?
+```
+
+Yes, this is a bug. If `silent=1`, we break out of the monitoring loop while `pid` is still alive. Then we call `wait "$pid"` which blocks indefinitely (or until the process dies on its own). We should kill the process first if silent.
+
+Fix: restructure.
+
+```bash
+    while kill -0 "$pid" 2>/dev/null; do
+        ...
+        if silent; then
+            break
+        fi
+    done
+
+    kill "$out_tail" "$err_tail" ...
+    wait "$out_tail" "$err_tail" ...
+
+    if (( silent )); then
+        kill -TERM -- "-$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        exit_code=0 # or whatever? We don't care, we restart.
+    else
+        wait "$pid" 2>/dev/null || true
+        exit_code=$?
+    fi
+```
+
+This way, if silent, we kill the process group, then wait for it to die, then continue. If not silent, the process already died (loop exited because kill -0 failed), so we wait to get exit code.
+
+Let's adjust:
+
+```bash
+    while kill -0 "$pid" 2>/dev/null; do
+        ...
+        if (( silent )); then
+            break
+        fi
+        sleep 1
+    done
+
+    kill "$out_tail" "$err_tail" 2>/dev/null || true
+    wait "$out_tail" "$err_tail" 2>/dev/null || true
+
+    if (( silent )); then
+        kill -TERM -- "-$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        rm -f "$out_log" "$err_log"
+        continue
+    fi
+
+    wait "$pid" 2>/dev/null || true
+    exit_code=$?
+    rm -f "$out_log" "$err_log"
+    exit "$exit_code"
+```
+
+This is better.
+
+Now, one more issue: `tail -f` might not terminate when the command dies if there's no new output? `tail -f` keeps the file open and polls. We explicitly kill it. Good.
+
+Another issue: `setsid` might not be in PATH? It usually is. If not, the script fails. That's okay.
+
+Shellcheck on `(( mtime > latest )) && latest=$mtime` - if `latest` is 0 and `mtime` is 0, `(( 0 > 0 ))` returns 1. The `&&` list returns 1. Under `set -e`, does this cause exit? As discussed, `set -e` is disabled for `&&` lists. But let's be extra safe:
+
+```bash
+        if (( mtime > latest )); then
+            latest=$mtime
+        fi
+```
+
+This is clearer and avoids any `set -e` subtleties.
+
+Similarly for `(( latest > last_activity ))`.
+
+Let's rewrite with `if`.
+
+```bash
+        if (( mtime > latest )); then
+            latest=$mtime
+        fi
+    done
+
+    if (( latest > last_activity )); then
+        last_activity=$latest
+    elif (( now - last_activity >= timeout_sec )); then
+        silent=1
+        break
+    fi
+```
+
+This is very readable.
+
+Now, `set -u` (nounset): `pid` is initialized to `''`. `out_tail`, `err_tail` are set. `exit_code` is set. All good.
+
+`set -o pipefail`: no pipes used.
+
+`sleep 1` - if the script receives TERM during sleep, the trap runs and exits. The `sleep` command is killed by the shell? Actually, when a trap runs, it doesn't necessarily kill the foreground command. The trap runs after the current command completes? Or does bash interrupt the command? In bash, if a signal is received while waiting for a foreground command, the trap is run after the command completes, unless the command is terminated by the signal. Actually, if bash receives SIGTERM while `sleep` is running, `sleep` is terminated, and then the trap runs. But our trap calls `exit`, so it's fine.
+
+But wait: `kill -TERM -- "-$pid"` in cleanup kills the process group. The script itself is in its own process group (unless it's the leader). `setsid` for the command creates a new session for the command, but the script remains in its original session. So `kill -- "-$pid"` only kills the command's group, not the script. Good.
+
+But what if `$pid` is the script's own pid? No, `pid` is set to the background command's pid.
+
+Now, `exit 143` in cleanup. If the script receives TERM and there is no `pid` (e.g., before first command starts), it exits 143. Fine.
+
+What about `INT`? Same cleanup.
+
+Now, is there any issue with `mktemp` and `rm -f`? No.
+
+Let's consider if `timeout_sec` is not a number. `(( now - last_activity >= timeout_sec ))` will error if `timeout_sec` is non-numeric. We could validate, but the requirement doesn't ask. Shellcheck won't complain.
+
+Let's check for `SC2086` on `kill -0 "$pid"` - fine.
+
+`SC2155` not applicable.
+
+`SC2034` - `out_tail`, `err_tail` are used. `silent` used.
+
+`SC2046` not applicable.
+
+I think this is good.
+
+Now, let's consider if we can make it more "tacit". We could eliminate `exit_code` by `exit "$?"` after `wait`, but we need to `rm` first. We can do:
+
+```bash
+    wait "$pid"
+    rc=$?
+    rm -f "$out_log" "$err_log"
+    exit "$rc"
+```
+
+But we already have `exit_code`. It's fine.
+
+I think the script is readable and meets requirements.
+
+One final check: "This script must finish successfully if the given command finishes successfully." -> `exit 0` if command exits 0. Our script does `exit "$exit_code"`, so if exit_code is 0, it exits 0. Good.
+
+"This script must fail preserving the error code if the given command fails." -> `exit "$exit_code"` preserves it. Good.
+
+"This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr." -> our silent detection and `continue` restarts. Good.
+
+"At restart this script must end all subprocesses created with the given command." -> `kill -TERM -- "-$pid"` kills process group. Good.
+
+"This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." -> trap cleanup does this. Good.
+
+"The code of this script must pass all requirements of the shellcheck linter." -> we avoided common issues.
+
+"The code of this script must be readable and tacit." -> it's concise, uses meaningful names, minimal comments.
+
+I will present the script in a bash code block. I might add a very brief explanation, but the user just asked to write the script. I'll provide the script and maybe a one-line description.
+
+Wait, one more thing: `stat -c %Y` is GNU coreutils. If the user is on macOS, it won't work. To make it more portable without complicating, I could use `perl` or `python` to get mtime, but that defeats the purpose. Or use `find`:
+
+```bash
+mtime=$(find "$f" -prune -printf '%T@\n' 2>/dev/null || echo 0)
+```
+
+Also GNU find. Hmm.
+
+On BSD/macOS, `stat -f %m`. We could detect OS:
+
+```bash
+if [[ "$(uname)" == Darwin ]]; then
+    stat_cmd=(stat -f %m)
+else
+    stat_cmd=(stat -c %Y)
+fi
+```
+
+But then `mtime=$("${stat_cmd[@]}" "$f")` - arrays are fine in bash. Shellcheck likes arrays. But this adds complexity. Since shellcheck is the linter and it doesn't check external command portability, and the user likely uses Linux, I'll keep `stat -c %Y`. Or I can use a more portable approach with `date` and `touch` reference file?
+
+Actually, we can avoid `stat` entirely by using a temporary "activity marker" file:
+
+```bash
+marker=$(mktemp)
+# ...
+touch -d "@$last_activity" "$marker"
+if [[ "$out_log" -nt "$marker" || "$err_log" -nt "$marker" ]]; then
+    last_activity=$(date +%s)
+    touch -d "@$last_activity" "$marker"
+elif (( $(date +%s) - last_activity >= timeout_sec )); then
+    silent=1
+    break
+fi
+```
+
+This uses `[[ -nt ]]` which compares mtime. `touch -d "@$last_activity"` sets marker to that epoch. This is portable (GNU touch for `@` seconds, but POSIX touch doesn't support `@`). Ugh.
+
+Given the constraints, `stat -c %Y` is fine for a Linux bash script. I'll keep it.
+
+One more shellcheck thing: `SC2086` in `kill -TERM -- "-$pid"`. The `--` separates options from args. `-$pid` is the argument. It's quoted. Good.
+
+`SC2039` for `[[ ... ]]`? In bash it's fine.
+
+I think we're ready. I'll write the script cleanly.
+
+Final check on the loop logic for silent restart:
+
+1. Start command and tails.
+2. `last_activity = now`
+3. While command alive:
+   a. `now = date`
+   b. `latest = max mtime of logs`
+   c. if `latest > last_activity`: `last_activity = latest`
+   d. else if `now - last_activity >= timeout`: `silent=1; break`
+   e. `sleep 1`
+4. Kill tails, wait for tails.
+5. If silent: kill command group, wait for it, cleanup logs, continue (restart).
+6. Else: command already dead. Wait for it, get code, cleanup logs, exit with code.
+
+This is correct.
+
+What if the command outputs something exactly when we check, but `tail` hasn't written it to the log yet? The command writes directly to the log file (we redirect `> "$out_log"`). So the log file is updated immediately by the shell. `tail` reads from it. So mtime reflects when the shell wrote it. Good.
+
+What if the command writes to stdout but the shell hasn't flushed the redirect? Writes to files are typically immediate for regular files (though buffered by stdio if the command uses stdio, but the kernel file mtime updates on write syscalls). If the command uses `printf` in C, it might be buffered in userspace and not written to the file until flush or exit. In that case, mtime won't update until the buffer is flushed. This is a known limitation of any output-monitoring approach. We can't solve it without `stdbuf` or modifying the command. We could use `stdbuf -oL -eL "$@"` to force line buffering. That's a good idea!
+
+Add `stdbuf` if available? But `stdbuf` is GNU coreutils. We can try:
+
+```bash
+setsid stdbuf -oL -eL "$@" > "$out_log" 2> "$err_log" &
+```
+
+But if `stdbuf` doesn't exist, the script fails. We can check `command -v stdbuf`. But that complicates. The requirement doesn't mention buffering. I'll skip it.
+
+Okay, final script. I'll include a shebang and make it concise.
+
+Wait, the user said "The code of this script must be readable and tacit." I'll make sure variable names are short but meaningful, and avoid unnecessary comments.
+
+Let me write the final answer.[End thinking]
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 2 )); then
+    printf 'usage: %s timeout command [args...]\n' "$0" >&2
+    exit 64
+fi
+
+timeout_sec=$1
+shift
+
+pid=''
+
+cleanup() {
+    [[ -n "$pid" ]] && kill -TERM -- "-$pid" 2>/dev/null || true
+    exit 143
+}
+trap cleanup TERM INT
+
+while true; do
+    out_log=$(mktemp)
+    err_log=$(mktemp)
+
+    setsid "$@" > "$out_log" 2> "$err_log" &
+    pid=$!
+
+    tail -f "$out_log" >&1 &
+    out_tail=$!
+    tail -f "$err_log" >&2 &
+    err_tail=$!
+
+    last_activity=$(date +%s)
+    silent=0
+
+    while kill -0 "$pid" 2>/dev/null; do
+        now=$(date +%s)
+        latest=0
+
+        for f in "$out_log" "$err_log"; do
+            [[ -f "$f" ]] || continue
+            mtime=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+            if (( mtime > latest )); then
+                latest=$mtime
+            fi
+        done
+
+        if (( latest > last_activity )); then
+            last_activity=$latest
+        elif (( now - last_activity >= timeout_sec )); then
+            silent=1
+            break
+        fi
+
+        sleep 1
+    done
+
+    kill "$out_tail" "$err_tail" 2>/dev/null || true
+    wait "$out_tail" "$err_tail" 2>/dev/null || true
+
+    if (( silent )); then
+        kill -TERM -- "-$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        rm -f "$out_log" "$err_log"
+        continue
+    fi
+
+    wait "$pid" 2>/dev/null || true
+    exit_code=$?
+    rm -f "$out_log" "$err_log"
+    exit "$exit_code"
+done
+```
+

@@ -1,0 +1,24 @@
+nohup: ignoring input and appending output to 'nohup.out'
+	Command being timed: "llama-cli --prompt Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit. --single-turn --threads 7 --model /home/buzden/models/muse-glimmer-30b/Muse-Glimmer-30B-Q4_K_M.gguf --output ware_muse-glimmer-30b-q4km_output --system-prompt Reasoning strength: xhigh"
+	User time (seconds): 37274.29
+	System time (seconds): 66.92
+	Percent of CPU this job got: 693%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:29:46
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 32217468
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 1
+	Minor (reclaiming a frame) page faults: 2408604
+	Voluntary context switches: 107040
+	Involuntary context switches: 6818372
+	Swaps: 0
+	File system inputs: 5054872
+	File system outputs: 72
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

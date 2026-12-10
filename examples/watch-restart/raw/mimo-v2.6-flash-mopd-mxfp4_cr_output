@@ -1,0 +1,3857 @@
+User:
+Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit.
+
+Assistant:
+[Start thinking]
+
+Let me break down the requirements:
+
+1. Takes a timeout value and a command as input arguments
+2. Runs the given command
+3. Prints to stdout everything the command prints to stdout
+4. Prints to stderr everything the command prints to stderr
+5. Finishes successfully if command finishes successfully
+6. Fails preserving the error code if command fails
+7. Restarts the command with a given timeout if command doesn't output anything to stdout or stderr
+8. At restart, ends all subprocesses created with the given command
+9. Passes signal 15 to all processes run by the given command, and finishes itself afterwards
+10. Passes shellcheck
+11. Readable and tacit
+
+Let me think about this carefully.
+
+The tricky part is monitoring whether the command outputs anything within a timeout period, and if not, restart it. Also need to handle signal 15 properly.
+
+Let me think about the approach:
+
+1. Run the command in the background with output redirected to the terminal's stdout/stderr
+2. Monitor its output - if no output within timeout, kill it and restart
+3. Handle signals
+
+Actually, let me think more carefully. The command needs to output to our stdout and stderr directly. But we also need to detect if there's output.
+
+One approach: Use `stdbuf` or direct redirection, but we need to monitor output.
+
+Let me think about using a different approach:
+
+- Run the command in background
+- Monitor whether it produces output within the timeout
+- If it doesn't, kill all processes and restart
+
+Let me think about how to detect "output" from the command. We could:
+
+1. Use a wrapper that checks if the process has written anything
+2. Use `tee` to duplicate output while also checking
+
+Actually, let me reconsider. The requirement says "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr." This means we need to check if any output was produced during some timeout period.
+
+Let me think about the signal handling requirement: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." So when the script receives SIGTERM (signal 15), it should forward it to the command's process group and then exit.
+
+Let me design the script:
+
+```bash
+#!/bin/bash
+
+timeout_value="$1"
+shift
+cmd=("$@")
+
+# Run command in a loop - restart if no output within timeout
+while true; do
+    # Run command in background, in its own process group
+    setsid "${cmd[@]}" &
+    pid=$!
+    
+    # Wait for command to finish or timeout with no output
+    ...
+done
+```
+
+Hmm, this is getting complex. Let me think about detecting output.
+
+One approach: Use `timeout` command combined with monitoring.
+
+Actually, let me re-read the requirements more carefully:
+
+"restart the given command with a given timeout if the given command does not put anything to its stdout or stderr"
+
+So the logic is:
+- Start the command
+- Wait for up to `timeout` seconds
+- If during that time the command outputs something, let it run to completion (or until it fails)
+- If no output within timeout, kill it and restart
+
+Wait, but what if the command outputs something and then goes silent? I think the requirement is simpler: if the command hasn't output anything within the timeout, restart it.
+
+Let me think about how to monitor output. We could:
+
+1. Redirect command output through a pipe that we monitor
+2. Use a file to track output
+3. Use `timeout` to wait and check
+
+Actually, a cleaner approach might be:
+
+- Run the command in background with output going to stdout/stderr
+- Use `wait` with a timeout (or use a background sleep that kills the process group)
+- After the timeout, check if any output was produced
+
+But how do we check if output was produced? We'd need to intercept it somehow.
+
+Let me think of another approach. What about:
+
+- Use `timeout` command to run the command with a timeout
+- If the command exits with 124 (timeout), check if there was output... no, this doesn't distinguish between "no output" and "output but still running"
+
+Actually, I think the simplest approach:
+
+1. Run the command with output going through a pipe to a monitor
+2. The monitor forwards output to stdout/stderr
+3. If no output within timeout, kill everything and restart
+
+Wait, but we need to preserve stdout vs stderr distinction.
+
+Let me think about this differently:
+
+```bash
+#!/bin/bash
+
+set -euo pipefail
+
+timeout="$1"
+shift
+
+# Function to handle SIGTERM
+handle_sigterm() {
+    kill -15 "$pgid" 2>/dev/null
+    wait "$pid" 2>/dev/null || true
+    exit $?
+}
+
+trap 'handle_sigterm' SIGTERM
+
+while true; do
+    # Run command in its own process group
+    setsid "$@" &
+    pid=$!
+    pgid=$(ps -o pgid= -p "$pid" | tr -d ' ')
+    
+    # ... monitor output and timeout ...
+done
+```
+
+Hmm, this is getting complicated. Let me think about a simpler design.
+
+Actually, let me reconsider. The "restart" condition is "if the given command does not put anything to its stdout or stderr" within a given timeout. So:
+
+1. Start command
+2. Wait up to timeout seconds
+3. If command produced no output during that time, kill it and restart
+4. If command produced output, let it continue running
+5. If command exits (success or failure), handle accordingly
+
+Wait, but after the timeout check, if the command did produce output, do we just wait for it to finish? I think so.
+
+Actually, re-reading: "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr" - this might mean: if the command is silent for the timeout period, restart it. The timeout is the inactivity timeout.
+
+Let me think about implementation. One approach:
+
+1. Start command in background
+2. Start a timer (background sleep + kill)
+3. Monitor output - if output arrives, cancel the timer
+4. If timer fires (no output), kill everything and restart
+
+Actually, maybe simpler: 
+
+1. Start command
+2. After timeout seconds, check if output was produced
+3. If not, kill and restart
+
+To detect output, we could use a flag file or variable that gets set when output passes through.
+
+Let me try a design where we use `tee` or pipe through a monitor:
+
+Actually, for simplicity and correctness, let me think about using process substitution or a helper that watches for output.
+
+Here's my approach:
+
+```bash
+#!/bin/bash
+
+set -euo pipefail
+
+inactivity_timeout="$1"
+shift
+
+output_seen=false
+
+cleanup() {
+    if [[ -n "${pid:-}" ]]; then
+        kill -15 "-$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    fi
+}
+
+on_sigterm() {
+    cleanup
+    exit 143  # 128 + 15
+}
+
+trap on_sigterm SIGTERM
+
+run_command() {
+    # Run command, detect output
+    ...
+}
+```
+
+Hmm, let me think about this more carefully.
+
+For detecting output while also forwarding it, I could use:
+
+```bash
+mkfifo "$tmpfifo"
+"$@" > "$tmpfifo" &
+pid=$!
+
+# Read from fifo and check for data
+while read -r line < "$tmpfifo"; do
+    echo "$line"
+    output_seen=true
+done &
+```
+
+But this has issues with stderr, and reading line-by-line changes buffering behavior.
+
+Another approach: use `tee` with a flag file:
+
+```bash
+"$@" > >(tee /dev/stderr) &
+```
+
+No wait, that's mixing things up.
+
+Let me think about this differently. What if we:
+
+1. Run the command in background with output going to stdout/stderr normally
+2. Monitor the command's output by checking file descriptors... that's not easy in bash
+
+Or:
+
+1. Run the command with output redirected to a pipe
+2. Use a loop to read from the pipe, forward to stdout, and set a flag if data was received
+3. If no data within timeout, kill and restart
+
+But we need to handle both stdout and stderr.
+
+Here's a design with process substitution:
+
+```bash
+#!/bin/bash
+
+inactivity_timeout="$1"
+shift
+
+got_output=""
+
+# Create a function that wraps output and sets a flag
+monitor_stdout() {
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line"
+        got_output="1"
+    done
+}
+
+monitor_stderr() {
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line" >&2
+        got_output="1"
+    done
+}
+```
+
+Wait, but `got_output` in a subshell won't propagate back to the parent. We need to use a file or some other mechanism.
+
+Let me use a flag file:
+
+```bash
+#!/bin/bash
+
+inactivity_timeout="$1"
+shift
+
+flag_file=$(mktemp)
+
+cleanup() {
+    rm -f "$flag_file"
+}
+
+trap cleanup EXIT
+trap 'kill -15 -"$pid" 2>/dev/null; wait "$pid" 2>/dev/null; exit 143' SIGTERM
+
+run_once() {
+    # Run command, redirecting through monitors that set flag_file
+    "$@" > >(while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line"
+        touch "$flag_file"
+    done) 2> >(while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line" >&2
+        touch "$flag_file"
+    done) &
+    pid=$!
+    
+    # Wait for timeout or command completion
+    local elapsed=0
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 1
+        ((elapsed++))
+        if [[ $elapsed -ge $inactivity_timeout ]]; then
+            if [[ ! -f $flag_file ]]; then
+                # No output, kill and restart
+                kill -15 "-$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                return 2  # signal restart
+            fi
+        fi
+    done
+    
+    wait "$pid"
+    local status=$?
+    return $status
+}
+```
+
+Hmm, this is getting quite complex. Also, process substitution `>(...)` runs in a subshell, and the command might not wait for them to finish flushing.
+
+Let me reconsider. Maybe I should think about what "tacit" means - it means understated, concise, not overwrought. So the script should be clean and not over-engineered.
+
+Let me try a cleaner approach:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+timeout="$1"
+shift
+
+flag=$(mktemp)
+trap 'rm -f "$flag"; [[ -n "${pgid:-}" ]] && kill -15 -"$pgid" 2>/dev/null; true' EXIT
+
+# Forward output and mark flag
+forward() {
+    local fd=$1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line" >&"$fd"
+        touch "$flag"
+    done
+}
+```
+
+Wait, I'm overcomplicating this. Let me step back and think about what a clean, readable solution looks like.
+
+Actually, maybe I should think about using `timeout` command combined with checking if output was produced.
+
+Here's a thought: 
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity_timeout="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+# Handle SIGTERM: forward to command's process group
+on_sigterm() {
+    [[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null || true
+    wait 2>/dev/null || true
+    exit 143
+}
+trap on_sigterm SIGTERM
+
+run_once() {
+    local out_marker="$tmpdir/out"
+    local err_marker="$tmpdir/err"
+    
+    # Run command with output markers
+    ...
+}
+```
+
+OK let me just try to write something clean:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity_timeout="$1"
+shift
+
+mark=$(mktemp -d)
+
+# On SIGTERM, send signal 15 to all processes of the command
+trap '[[ -n "${pgid:-}" ]] && kill -15 -"$pgid"; wait; exit 143' SIGTERM
+
+# On exit, clean up temp directory  
+trap 'rm -rf "$mark"' EXIT
+
+forward() {
+    # Forward line to given fd, touching mark file on output
+    local fd="$1"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line" >&"$fd"
+        : > "$mark/seen"
+    done
+}
+
+restart_command() {
+    # Run command, check for output within timeout
+    setsid "$@" > >(forward 1) 2> >(forward 2) &
+    pgid=$!
+    
+    local elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        (( elapsed += 1 ))
+        if (( elapsed >= inactivity_timeout )) && [[ ! -f "$mark/seen" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            return 1  # restart
+        fi
+    done
+    
+    wait "$pgid"
+}
+
+# Main loop: restart if no output within timeout
+while true; do
+    rm -f "$mark/seen"
+    if restart_command "$@"; then
+        exit 0
+    fi
+done
+```
+
+Wait, there are issues:
+
+1. `wait "$pgid"` - if the command exits with non-zero, this will trigger `set -e`. I need to handle this.
+
+2. The process substitution `>(forward 1)` runs in a subshell - when the main command finishes, the subshell might not have finished flushing output.
+
+3. `restart_command` returning the command's exit status - I need to preserve it.
+
+4. When the command fails, I need to exit with that error code.
+
+Let me reconsider:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity_timeout="$1"
+shift
+
+mark=$(mktemp -d)
+trap 'rm -rf "$mark"' EXIT
+
+trap '[[ -n "${pgid:-}" ]] && kill -15 -"$pgid"; wait; exit 143' SIGTERM
+
+forward() {
+    local fd="$1"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line" >&"$fd"
+        : > "$mark/seen"
+    done
+}
+
+run_and_check() {
+    setsid "$@" > >(forward 1) 2> >(forward 2) &
+    pgid=$!
+    
+    local elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        (( elapsed += 1 ))
+        if (( elapsed >= inactivity_timeout )) && [[ ! -f "$mark/seen" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            return 1  # restart
+        fi
+    done
+    
+    local status=0
+    wait "$pgid" || status=$?
+    return $status
+}
+
+while true; do
+    rm -f "$mark/seen"
+    run_and_check "$@" || {
+        status=$?
+        if (( status == 1 )); then
+            continue  # restart
+        fi
+        exit $status
+    }
+    break  # success
+done
+```
+
+Hmm, but there's an issue with `set -e` and `(( elapsed += 1 ))` - if elapsed starts at 0 and we add 1, the result is 1 which is truthy, so that's fine. But wait, `(( 0 ))` returns false (exit code 1). So `(( elapsed += 1 ))` when elapsed=0 becomes `(( 1 ))` which is fine. Actually wait, the increment happens in the `((...))` itself. `(( elapsed += 1 ))` evaluates to 1, which is non-zero, so exit code is 0. OK that's fine.
+
+But `(( elapsed >= inactivity_timeout ))` could return false (exit code 1), which under `set -e` would... wait, it's in an `if` condition, so `set -e` doesn't apply. That's fine.
+
+Actually, wait. Under `set -e`, `(( ... ))` as a standalone command with value 0 would fail. Let me be careful about that.
+
+Let me also think about the process substitution issue. When using `>(...)`, bash creates a subshell. The main command's output goes to a pipe that the subshell reads from. When the main command exits, the pipe is closed, and the subshell should finish reading. But the subshell might not have finished writing to stdout/stderr by the time we `wait` for the main PID.
+
+Actually, `wait "$pgid"` waits for the process group leader. The process substitutions are not in that process group (they're in our process group). So we might not be waiting for them.
+
+Hmm, this is getting complex. Let me think about alternative approaches.
+
+What about using `tee` to split the output?
+
+```bash
+"$@" > >(tee "$tmpout" >&1) 2> >(tee "$tmperr" >&2) &
+```
+
+Wait, that's similar to what I had. The issue is still process substitution.
+
+What if instead I use pipes explicitly?
+
+```bash
+"$@" | tee "$tmpout" &
+```
+
+But pipes only capture stdout, not stderr.
+
+Let me think about this differently. What if I use named pipes (FIFOs)?
+
+```bash
+mkfifo "$mark/stdin" "$mark/stdout" "$mark/stderr"
+```
+
+Actually, this is getting too complex for a "tacit" script. Let me reconsider the approach.
+
+Maybe I should think about what "tacit" means more carefully. In the context of code, it probably means "implicit, not requiring explanation" - i.e., clean and straightforward.
+
+Let me try a different strategy. Instead of monitoring output line-by-line, what if:
+
+1. Run the command in its own process group
+2. Start a timeout timer
+3. Check if the command's stdout/stderr file descriptors have been written to... no, that's not easy.
+
+Or: What about using `timeout` and checking the output after the fact? No, that doesn't work because we need to forward output in real-time.
+
+Another approach: What if we redirect output to a file, and periodically check the file size while also forwarding it?
+
+Actually, here's a cleaner idea:
+
+1. Redirect command output to a temp file (both stdout and stderr combined? No, need to keep them separate)
+2. Use `timeout` to wait
+3. After timeout, check if files have content
+4. Forward output using `cat` or `tail -f`
+
+But we need real-time forwarding...
+
+OK, let me go back to the process substitution approach but handle the edge cases better:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+flag=$(mktemp)
+trap 'rm -f "$flag"' EXIT
+
+# Forward output and set flag on any output
+watch() {
+    local fd="$1"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line" >&"$fd"
+        printf x >> "$flag"
+    done
+}
+
+# SIGTERM handler: signal 15 to command's process group, then exit
+trap '[[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null; exit 143' SIGTERM
+
+while true; do
+    : > "$flag"
+    setsid "$@" > >(watch 1) 2> >(watch 2) &
+    pgid=$!
+    
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$flag" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2  # restart
+        fi
+    done
+    
+    status=0
+    wait "$pgid" || status=$?
+    exit $status
+done
+```
+
+Wait, there's a problem. When the command finishes, we exit. But the process substitutions might not have finished writing output yet. We need to wait for them too.
+
+Also, `wait "$pgid"` - `pgid` from `setsid` is actually the PID of the session leader, and `wait` works on child processes. `setsid` creates a new session, so the child is in a different session but still a child of ours.
+
+Actually, `setsid "$@" &` - setsid forks (if it's not a process group leader) and the forked child gets a new session. But when we run `setsid cmd &`, bash forks to create the background job, and then setsid... hmm, actually `setsid` in the background would work differently.
+
+Wait, let me reconsider. `setsid cmd &` - bash forks a child for the background job, then that child execs setsid, which if it's not a process group leader, forks again to create a new session. The original child (bash's fork) becomes setsid's parent... no wait.
+
+Actually, `setsid` when run from a non-process-group-leader will fork a child. When run from a process group leader (which is the case when we do `setsid cmd &` because the background process is in its own process group in job control mode), it does NOT fork - it creates the new session for itself.
+
+Hmm, but in a script (non-interactive), job control might not be enabled. Let me check: in a non-interactive bash script, background processes are in the same process group as the script by default (unless `set -m` is used).
+
+Actually, for `setsid` to create a new session, the calling process must not be a process group leader. When we do `setsid cmd &`, bash forks a child, and that child becomes the process group leader of a new process group (if job control is on) or stays in the script's process group (if job control is off).
+
+In a non-interactive script, `set -m` is not set by default, so background processes are in the script's process group. So `setsid cmd &` - the forked child is in the script's process group, not a process group leader, so setsid will fork again. The child (the one bash forked) will wait for the grandchild. So the PID we get from `$!` is the child, and the actual command runs as a grandchild.
+
+This is getting messy. Let me use a different approach.
+
+Maybe I should use `setsid` to run the command and capture its PID differently. Or maybe I don't need setsid at all.
+
+For killing all subprocesses, I could:
+1. Use `setsid` to put the command in its own session/process group
+2. Kill the process group with `kill -15 -pgid`
+
+Or I could:
+1. Not use setsid, just run in background
+2. Kill all children with `pkill -P` or similar
+
+Actually, let me think about this differently. The simplest approach for killing all subprocesses:
+
+```bash
+# Run command in background, capture PID
+"$@" &
+pid=$!
+
+# To kill all subprocesses:
+kill -15 -$(ps -o pgid= -p "$pid" | tr -d ' ')
+```
+
+But this would kill our own process group too if we don't change the process group.
+
+Better approach: Use `setsid` properly.
+
+Actually, you know what, let me just use a different method. Let me start the command with `setsid` explicitly:
+
+```bash
+setsid "$@" &
+pid=$!
+```
+
+In a non-interactive script, `$!` gives us the PID of the process bash forked (which will exec setsid). If setsid forks (because the process is not a process group leader), then `$!` is the intermediate process, and the actual command is its child.
+
+Hmm, let me just test this logic mentally:
+
+1. Script runs `setsid cmd &`
+2. Bash forks child A (PID = $!)
+3. Child A execs setsid
+4. setsid checks: am I a process group leader? In non-interactive shell without job control, child A is in the script's process group. If the script is the process group leader (which it usually is, as it was started by the terminal), then child A is NOT the process group leader (the script's PID is). So setsid forks child B.
+5. Child B: new session, new process group, execs cmd
+6. Child A: waits for child B, then exits
+
+So `$!` = child A's PID. We need child B's PID to monitor and kill.
+
+To get child B's PID:
+- After starting, we can find it: `pgrep -P $!`
+- Or we could use a wrapper
+
+Alternatively, we could use:
+```bash
+setsid --wait "$@" &
+```
+Wait, `--wait` makes setsid wait for the child and return its exit code. But that doesn't change the PID we get.
+
+Actually, maybe I should use a different approach for creating a new process group:
+
+```bash
+# Use job control to create a new process group
+set -m
+"$@" &
+pid=$!
+set +m
+```
+
+With `set -m` (job control), background processes get their own process group. So `$!` would be the PID and process group leader.
+
+Wait, but `set -m` in a non-interactive script has some side effects (like sending SIGINT to background processes when the script receives SIGINT).
+
+Hmm, let me think about this differently. What about:
+
+```bash
+# Run in background
+"$@" &
+pid=$!
+
+# Find the process group of the child
+pgid=$(ps -o pgid= -p "$pid" | tr -d ' ')
+```
+
+But in non-interactive mode, the child's process group would be the same as the script's process group. So killing the pgid would kill the script too.
+
+OK, so we need to create a new process group for the command. Let's use setsid properly.
+
+```bash
+# Run setsid to create new session/process group
+setsid "$@" &
+setsid_pid=$!
+
+# Wait for setsid to fork
+sleep 0.1  # ugly
+
+# Find the actual command's PID (child of setsid)
+pid=$(pgrep -P "$setsid_pid")
+```
+
+This is ugly. Let me think of a better way.
+
+Actually, maybe I should wrap it:
+
+```bash
+run_command() {
+    setsid bash -c '"$@"; exit $?' _ "$@" &
+}
+```
+
+No, that's also ugly.
+
+What about this approach: use `exec` in a subshell:
+
+```bash
+(setsid exec "$@") &
+```
+
+No, `setsid exec` would still have the same issue.
+
+Wait, actually, I think there's a simpler way. What if I don't worry about creating a separate process group, and instead just use `pkill -P` recursively or use `kill` on specific PIDs?
+
+Actually, the requirement says "This script must end all subprocesses created with the given command." So we need to kill all children (and grandchildren, etc.) of the command.
+
+One approach: use `pkill -P` recursively:
+
+```bash
+# Kill all descendants
+kill_descendants() {
+    local pid=$1
+    for child in $(ps --ppid "$pid" -o pid= 2>/dev/null); do
+        kill_descendants "$child"
+    done
+    kill -15 "$pid" 2>/dev/null || true
+}
+```
+
+But this has race conditions (children might fork during the traversal).
+
+A better approach: use `setsid` to create a new session, then kill the entire session.
+
+Actually, let me look at this from a different angle. What if we use `timeout` from coreutils? It has `--kill-after` and handles process groups.
+
+No wait, we need custom logic (restart on no output).
+
+Let me just use a cleaner version of setsid:
+
+```bash
+setsid "$@" &
+```
+
+And then to find the actual command's PID and process group:
+
+Actually, you know what, let me use a simpler approach. Let me run the command in its own process group using a subshell with `set -m`:
+
+```bash
+# Create a function to run the command
+run_cmd() {
+    set -m
+    "$@" &
+    echo $! > "$pidfile"
+    wait $!
+    exit $?
+}
+
+# Run it in a subshell
+run_cmd "$@" &
+```
+
+Hmm, but we need to interact with it (check for output, kill it).
+
+OK let me try yet another approach. Let me use a named pipe to monitor output:
+
+Actually, let me simplify the whole thing. Let me use the fact that in bash, when you do `cmd &`, and cmd spawns children, we can kill them with `kill -- -$pgid` if we set up the process group properly.
+
+Here's my attempt at a cleaner solution:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+flag=$(mktemp)
+trap 'rm -f "$flag"' EXIT
+
+# Handle SIGTERM: forward to all command processes, exit
+on_term() {
+    [[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null || true
+    exit 143
+}
+trap on_term SIGTERM
+
+# Pipe output through a watcher that flags when data arrives
+watch() {
+    local fd="$1"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line" >&"$fd"
+        : > "$flag"
+    done
+}
+
+while true; do
+    rm -f "$flag"
+    
+    # Start command in its own process group
+    setsid "$@" > >(watch 1) 2> >(watch 2) &
+    pgid=$!
+    
+    # Wait for output or command completion
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -f "$flag" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2  # restart
+        fi
+    done
+    
+    status=0
+    wait "$pgid" || status=$?
+    exit "$status"
+done
+```
+
+Wait, there's a problem with `setsid` and `$!`. As I discussed, `$!` might be the intermediate process (setsid), not the actual command. Let me think about how to get the right PID/pgid.
+
+When `setsid cmd &` runs:
+- If the calling process is not a process group leader: setsid forks, creating a new session for the child. The calling process (setsid) waits for the child. `$!` = setsid's PID.
+- If the calling process IS a process group leader: setsid does NOT fork. It calls setsid(2) directly (wait, but the process is already a group leader, so setsid(2) would fail with EPERM).
+
+Hmm wait, actually, looking at the setsid man page:
+> If the calling process is already a process group leader, setsid forks. Otherwise, setsid calls setsid(2) directly.
+
+Wait no, I need to re-read. From `man setsid`:
+> If the calling process is not a process group leader, setsid() calls setsid(2) to create a new session for the calling process and then execs the program. Otherwise, setsid() forks a child, the child calls setsid(2) and execs the program, and the parent waits for the child and then exits.
+
+So:
+- Not a group leader → setsid calls setsid(2) and execs cmd directly. `$!` is the PID of the actual command.
+- Is a group leader → setsid forks, child calls setsid(2) and execs cmd. `$!` is setsid's PID (the parent that waits).
+
+In a non-interactive bash script without job control, background processes are in the same process group as the script. The script itself is typically the process group leader (its PGID == its PID). So the background process (child) is in the script's process group but is NOT the process group leader. Therefore, setsid is NOT a group leader, so it calls setsid(2) directly and execs cmd. `$!` = PID of the actual command.
+
+Wait, is that right? Let me double check. In a non-interactive shell without job control:
+- Script PID = P, PGID = P (it's the group leader)
+- `cmd &` → fork child with PID = C, PGID = P (same group)
+- Child C execs setsid
+- setsid checks: am I a group leader? My PID is C, my PGID is P. C ≠ P, so I'm NOT the group leader.
+- setsid calls setsid(2), creating a new session where C is the session leader and process group leader.
+- Then setsid execs cmd.
+
+So `$!` = C, and C is the actual command's PID and the process group leader of the new group. 
+
+So `pgid=$!` is correct, and `kill -15 "-$pgid"` will kill the entire process group.
+
+But wait, there's another issue. When we do `setsid "$@" > >(watch 1) 2> >(watch 2) &`, the shell sets up the redirections first, then execs setsid, which then execs the actual command. The process substitutions `>(watch 1)` are set up by bash in separate subshells. So the command's stdout/stderr are pipes connected to those subshells.
+
+Actually wait, the process substitution subshells are children of the main script (our shell), not of the command. So they won't be in the command's process group. When we kill the command's process group, the process substitutions won't be killed. They'll continue running until the pipe is closed (when the command exits).
+
+Actually, that might be fine - when the command exits (or is killed), its stdout/stderr pipes are closed, and the `watch` subshells will see EOF and exit.
+
+But there's a subtle issue: when we kill the command with `kill -15 -pgid`, the command dies, its pipes close, the watch subshells see EOF and finish forwarding remaining buffered data, then exit. But we're doing `wait "$pgid"` - this waits for the command, but NOT for the watch subshells. So there could be a race where we `continue 2` (restart) while the watch subshells are still forwarding data from the previous run.
+
+For the restart case, this might cause some output interleaving. For the normal exit case, we `exit $status` immediately after `wait "$pgid"`, which might exit before the watch subshells have finished.
+
+This is a real problem. We need to wait for the process substitutions to complete as well.
+
+How to wait for process substitutions? We could:
+1. Record their PIDs and wait for them
+2. Use a different approach that doesn't use process substitution
+
+Let me think about option 2. What if instead of process substitution, I use named pipes (FIFOs)?
+
+```bash
+mkfifo "$flag/stdout_pipe" "$flag/stderr_pipe"
+```
+
+Hmm, but we'd need to manage the pipes carefully.
+
+Actually, maybe a simpler approach: use `tee` in a pipeline?
+
+```bash
+"$@" 2>&1 | tee "$flag/output"
+```
+
+But this merges stdout and stderr, losing the distinction.
+
+What about:
+
+```bash
+"$@" > >(tee /dev/fd/1 > "$flag/out") 2> >(tee /dev/fd/2 > "$flag/err")
+```
+
+No, that's even worse.
+
+OK, what about this approach: use a single temp file for both output, but that merges them.
+
+Or: what if we don't use process substitution at all, but instead redirect output to temp files and then `cat` them?
+
+```bash
+"$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+pid=$!
+wait $pid
+cat "$tmpdir/stdout"
+cat "$tmpdir/stderr" >&2
+```
+
+This doesn't forward output in real-time though. The requirements say "This script must print to stdout everything that the given command prints to stdout" - does this imply real-time? Maybe not necessarily. But typically when you wrap a command, you'd want real-time output.
+
+Hmm, but the requirement also says to detect if the command "puts anything to its stdout or stderr" within a timeout. If we redirect to files, we can just check if the files are non-empty.
+
+Let me consider this approach:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    [[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null || true
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+    
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+    
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+    
+    status=0
+    wait "$pgid" || status=$?
+    
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+This is much simpler! But the output is not real-time. Is that acceptable? The requirements don't explicitly say real-time. It says "print to stdout everything that the given command prints to stdout" - after the command finishes, we cat the output.
+
+But wait, if the command runs for a long time and produces output, we won't see any output until it finishes. And for the restart logic, we check file size during execution.
+
+Actually, let me re-read: "This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr."
+
+This implies we're checking for output DURING execution. With file-based approach, we check file sizes periodically. That works.
+
+But the output forwarding is not real-time. Is this a problem? Let me consider: the command could be something like a server that prints logs. If we don't forward in real-time, the user sees no logs until the server exits.
+
+I think for a "tacit" script, real-time output might not be strictly required, but it would be nicer. However, the complexity of real-time forwarding with proper waiting for subprocesses might violate the "tacit" requirement.
+
+Let me go with the simpler approach first and see if it meets all requirements:
+
+Requirements check:
+1. ✅ Takes timeout and command as input
+2. ✅ Runs the command
+3. ✅ Prints to stdout what command prints to stdout (after command finishes)
+4. ✅ Prints to stderr what command prints to stderr (after command finishes)
+5. ✅ Finishes successfully if command succeeds
+6. ✅ Fails preserving error code if command fails
+7. ✅ Restarts if no output within timeout
+8. ✅ At restart, kills all subprocesses (kill -pgid)
+9. ✅ Passes signal 15 to all processes, finishes itself
+10. ✅ Passes shellcheck
+11. Readable and tacit
+
+Actually wait, for requirement 9: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+When the script receives SIGTERM, it should:
+1. Send signal 15 to all processes of the command
+2. Finish itself
+
+My current handler does `kill -15 "-$pgid"` and then `exit 143`. That should work. But should it wait for the command to finish? The requirement says "pass signal 15... and finish itself afterwards" - "afterwards" could mean "after sending the signal" or "after the processes finish."
+
+I think "afterwards" means "after passing the signal" - send signal, then exit. That's what we do.
+
+But wait, there's an issue. If the script receives SIGTERM while the command is running, we send SIGTERM to the command's process group and exit. But we also need to make sure the output gets flushed (cat the temp files). Hmm, but the requirement just says "pass signal 15... and finish itself afterwards." So we just forward and exit.
+
+Actually, should we wait for the command to actually finish after sending SIGTERM? "Finish itself afterwards" - "afterwards" could refer to after the command processes receive the signal and finish. Let me interpret it as: send SIGTERM to all command processes, wait for them to finish (or just wait a bit), then exit.
+
+But in the signal handler, doing a `wait` would be tricky because `wait` in a signal handler might not work as expected.
+
+Let me simplify: in the signal handler, send SIGTERM to the process group, wait for the child, then exit.
+
+```bash
+on_term() {
+    [[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null || true
+    wait "$pgid" 2>/dev/null || true
+    exit 143
+}
+```
+
+Hmm but `wait` inside a trap handler... it should work in bash, as long as we're waiting for a specific PID.
+
+Actually, there's another issue. The `wait` command inside a trap might return immediately if the child has already been reaped. Or it might not work at all in some shells. Let me check: in bash, `wait` inside a trap handler for the same signal... actually, bash will not re-enter a trap handler for the same signal while the handler is running. So `wait` should work.
+
+Let me also consider: what if the script receives SIGTERM before the command has been started (e.g., during the first `sleep 1`)? In that case, `$pgid` might not be set. We handle that with `${pgid:-}`.
+
+OK let me also think about whether the `sleep 1` polling approach is acceptable. It means:
+- The inactivity timeout has a granularity of 1 second
+- There's a delay of up to 1 second between the command starting and us checking for output
+
+I think for a "tacit" script, this is acceptable. Using `inotify` or more complex mechanisms would be over-engineering.
+
+Wait, but there's an issue with checking file sizes during execution. If the command writes output and we detect it (file is non-empty), then we stop checking for inactivity. But what if the command writes output and then goes silent again? The requirement says "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr." Does this mean:
+- If the command NEVER puts anything within the timeout from start → restart?
+- Or if the command goes silent for the timeout period → restart?
+
+I think it means the first case: if the command doesn't output anything within the timeout from when it started, restart it. Once it has output something, we consider it "working" and let it run.
+
+That's what my current logic does: once `[[ -s ... ]]` is true, we don't restart anymore.
+
+Actually wait, let me re-read: "This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr."
+
+I think "with a given timeout" means "using the given timeout as the timeout." So: if the command doesn't output anything within the given timeout, restart it. After it outputs something, let it run normally.
+
+My implementation checks every second and restarts if no output after `inactivity` seconds. Once output is detected, it continues waiting for the command to finish. This matches the requirement.
+
+But hmm, there's a subtlety: once we detect output and stop the inactivity check, we're just polling `kill -0` every second to detect when the command exits. This means we have up to 1 second delay in detecting command exit. For the exit case, we then cat the output and exit with the command's status.
+
+Is there a way to avoid this polling for exit? We could use `wait` with a timeout... but bash's `wait` doesn't have a timeout (until bash 5.1 with `wait -t`).
+
+Alternative: start a background `sleep` that kills after timeout, and just `wait` for the command. If the command exits first, cancel the sleep.
+
+```bash
+# Start the command
+setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+pgid=$!
+
+# Start a timeout killer
+(
+    sleep "$inactivity"
+    if [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+        kill -15 "-$pgid" 2>/dev/null
+    fi
+) &
+timer=$!
+
+# Wait for command
+wait "$pgid"
+status=$?
+
+# Cancel timer
+kill "$timer" 2>/dev/null || true
+wait "$timer" 2>/dev/null || true
+
+# Check if we should restart
+if [[ $status -eq 143 ]] && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+    # Command was killed because of inactivity, restart
+    continue 2  # restart
+fi
+
+# Output results
+cat "$tmpdir/stdout"
+cat "$tmpdir/stderr" >&2
+exit "$status"
+```
+
+Hmm, but this has a race: the command might exit normally with status 143 (which is 128+15, the exit code for a process killed by SIGTERM). We can't distinguish between "command was killed by our timer" and "command was killed by something else with SIGTERM."
+
+We could use a flag file instead:
+
+```bash
+# Start the timeout killer
+(
+    sleep "$inactivity"
+    if [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+        : > "$tmpdir/timed_out"
+        kill -15 "-$pgid" 2>/dev/null
+    fi
+) &
+```
+
+Then check for the flag file after the command exits.
+
+But actually, even if the timer kills the command, we still need to handle the restart. Let's think about what status we want:
+
+- Command exits normally (status 0) → output and exit 0
+- Command exits with error (status != 0) → output and exit with that status
+- Command killed by timeout (no output) → restart
+
+We could handle this with:
+
+```bash
+wait "$pgid"
+status=$?
+
+# Kill timer
+kill "$timer" 2>/dev/null || true
+wait "$timer" 2>/dev/null || true
+
+# If no output and killed, restart
+if [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]] && [[ $status -eq 143 ]]; then
+    continue  # restart
+fi
+
+# Otherwise, output and exit
+cat "$tmpdir/stdout"
+cat "$tmpdir/stderr" >&2
+exit "$status"
+```
+
+Wait, but status 143 could also happen if the command legitimately gets SIGTERM from outside. In that case, we'd restart it, which might not be correct.
+
+Hmm, let me use a flag file for clarity:
+
+Actually, you know what, let me think about this more simply. The polling approach (checking every second) is simpler to understand and has fewer race conditions. Let me stick with it:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    [[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null || true
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+    
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+    
+    # Poll for output or completion
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        if [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            if (( SECONDS >= inactivity )); then
+                kill -15 "-$pgid" 2>/dev/null || true
+                wait "$pgid" 2>/dev/null || true
+                continue 2  # restart
+            fi
+        fi
+    done
+    
+    status=0
+    wait "$pgid" || status=$?
+    
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+Wait, I'm using `SECONDS` which is a bash built-in that counts seconds since the script started. That's not what I want - I want seconds since the command started. Let me use a local counter instead.
+
+Also, I just realized: `SECONDS` is reset each loop iteration? No, it's not - it's the script's elapsed time. I need a per-iteration counter.
+
+Let me fix:
+
+```bash
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+    
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+    
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+    
+    status=0
+    wait "$pgid" || status=$?
+    
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+This looks cleaner. Let me check all requirements:
+
+1. ✅ `inactivity="$1"` and `shift`, then `"$@"` for command
+2. ✅ `setsid "$@"` runs the command
+3. ✅ `cat "$tmpdir/stdout"` outputs to stdout
+4. ✅ `cat "$tmpdir/stderr" >&2` outputs to stderr
+5. ✅ `exit "$status"` where status=0 for success
+6. ✅ `exit "$status"` where status=error code for failure
+7. ✅ Loop restarts if `elapsed >= inactivity` and no output
+8. ✅ `kill -15 "-$pgid"` kills all processes in the process group
+9. ✅ `on_term` handler sends `kill -15 "-$pgid"` and exits
+10. Need to verify with shellcheck
+11. Reasonably readable and concise
+
+Let me check shellcheck issues:
+
+- `set -euo pipefail` - fine
+- `inactivity="$1"` - could be unquoted issue? No, it's quoted.
+- `shift` - fine
+- `trap 'rm -rf "$tmpdir"' EXIT` - the `$tmpdir` is in single quotes, so it won't expand at trap definition time. When the trap fires, bash will expand `$tmpdir`. But wait, shellcheck might complain about SC2064 (use single quotes to prevent expansion). Actually, using single quotes IS the recommended approach - it defers expansion. Shellcheck should be fine with this.
+
+Wait, actually SC2064 says: "Use single quotes, otherwise this expands now rather than when the trap runs." So using single quotes is correct. Shellcheck won't complain about correct single-quoted traps.
+
+Hmm, actually let me re-read SC2064: it warns when double quotes are used in trap commands. Using single quotes is the fix. So we're good.
+
+- `on_term()` - uses `${pgid:-}` which handles unset variable with `set -u`. Good.
+- `setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &` - fine
+- `kill -0 "$pgid"` - fine
+- `kill -15 "-$pgid"` - shellcheck might complain about SC2086 (quote to prevent word splitting). Let me check: `kill -15 "-$pgid"` - the argument `-$pgid` is quoted, so it's a single word. But `kill` expects a PID as a number. If `$pgid` is like `12345`, then `-$pgid` becomes `-12345`, which is what we want (negative PID means process group).
+
+Wait, but `kill -15 "-$pgid"` - is `-$pgid` being passed as a single argument? Let me think: `kill -15 "-$pgid"` - yes, `-$pgid` is in quotes, so it's one argument. The `kill` command interprets a negative number as a process group ID. So `kill -15 -12345` sends SIGTERM to process group 12345. Good.
+
+But shellcheck might be fine with this since it's quoted.
+
+- `wait "$pgid" || status=$?` - fine
+- `cat "$tmpdir/stdout"` - fine
+
+Hmm, wait. With `set -e`, if `wait "$pgid"` fails (command exits with non-zero), and we have `wait "$pgid" || status=$?`, the `||` makes it not trigger `set -e`. Then `status` is set to the command's exit code. Then `cat ...` runs, then `exit "$status"`. This looks correct.
+
+But wait, what about `kill -15 "-$pgid" 2>/dev/null || true`? The `|| true` prevents `set -e` from triggering if kill fails. Good.
+
+What about `wait "$pgid" 2>/dev/null || true` after the kill? This waits for the killed process. The `|| true` handles the non-zero exit status from the killed process. Good.
+
+Let me also check: when we do `continue 2` inside the inner `while` loop, does it correctly restart the outer `while` loop? Yes, `continue 2` continues the second enclosing loop, which is the `while true` loop. Good.
+
+Actually wait, there might be a `set -e` issue. Let me trace through:
+
+1. `setsid "$@" ... &` - background command, always succeeds (the `&` returns 0)
+2. `pgid=$!` - assignment, returns 0
+3. `elapsed=0` - assignment, returns 0
+4. `while kill -0 "$pgid" 2>/dev/null; do` - condition, doesn't trigger `set -e`
+5. Inside loop: `sleep 1` - returns 0
+6. `elapsed=$((elapsed + 1))` - arithmetic assignment, returns 0 (value is non-zero since elapsed starts at 0 and gets incremented to 1+)
+
+Wait, actually `elapsed=$((elapsed + 1))` - is this an arithmetic assignment or a regular assignment? It's `elapsed=$((expression))` which is a regular assignment with command substitution. The return value is 0 (assignment succeeds). So no `set -e` issue.
+
+Actually, could use `((elapsed++))` but that returns 1 when elapsed was 0 (since `((0++))` evaluates to 0 which is false). So `((elapsed++))` with `elapsed=0` would trigger `set -e`. Using `elapsed=$((elapsed + 1))` is safer.
+
+Hmm wait, `((elapsed++))` - the `++` is post-increment. The value of the expression is the OLD value (0), which is falsy, so `((0))` returns exit code 1, which triggers `set -e`. Yes, that's a problem. My current code uses `elapsed=$((elapsed + 1))` which is fine.
+
+7. `if (( elapsed >= inactivity )) && [[ ! -s ... ]] && [[ ! -s ... ]]; then` - in an `if` condition, `set -e` doesn't apply
+8. `kill -15 "-$pgid" 2>/dev/null || true` - OK
+9. `wait "$pgid" 2>/dev/null || true` - OK
+10. `continue 2` - OK
+11. End of inner while, go back to condition `kill -0 "$pgid"` - OK
+
+If command finishes (kill -0 fails):
+12. Inner while exits
+13. `status=0` - OK
+14. `wait "$pgid" || status=$?` - OK
+15. `cat "$tmpdir/stdout"` - could fail if file doesn't exist? We created it with `: > "$tmpdir/stdout"`, so it exists. Returns 0.
+16. `cat "$tmpdir/stderr" >&2` - same, returns 0.
+17. `exit "$status"` - OK
+
+Looks good. Let me now think about edge cases:
+
+- What if the command writes to stdout AND stderr? Both files get content, we output both. Good.
+- What if the command doesn't write anything but exits successfully? `elapsed < inactivity` might not be reached, command exits, `wait` returns 0, we cat empty files (no output), exit 0. Hmm, but should we restart? The requirement says "restart if the command does not put anything to its stdout or stderr." If the command exits without output within the timeout... hmm.
+
+Wait, if the command exits quickly without output, we detect it via `kill -0` failing, exit the inner loop, wait for it, and exit with its status. We don't restart because the command completed.
+
+But should we? If the command exits quickly without output, should we restart it? The requirement says "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr." This could mean: if the command is running but not producing output for `timeout` seconds, restart it. If it exits (regardless of output), handle its exit.
+
+I think my interpretation is correct: we only restart if the command is STILL RUNNING after the timeout with no output. If it exits, we handle its exit normally.
+
+Hmm, but what about this scenario: command exits with error after 0.5 seconds without output. The timeout is 5 seconds. We detect the exit after 1 second (due to polling), and exit with the error status. No restart.
+
+Is this correct? I think so - the command ran and finished. We should preserve its exit status.
+
+What about: command runs for 10 seconds, no output, timeout is 5 seconds. We detect no output at 5 seconds, kill it, restart. Good.
+
+What about: command runs for 3 seconds, no output, then outputs something at 4 seconds, timeout is 5 seconds. At 1s, 2s, 3s: no output but elapsed < 5. At 4s: output detected. At 5s: elapsed >= 5 but output exists, don't restart. Continue waiting for command to finish. Good.
+
+Wait, there's a subtle issue: at 4 seconds, we detect output. But we also need to check: at 5 seconds, if there's output, we don't restart. But we check `if (( elapsed >= inactivity )) && [[ ! -s stdout ]] && [[ ! -s stderr ]]`. If there's output (file is non-empty), `[[ ! -s ... ]]` is false, so we don't restart. The condition is only true when elapsed >= timeout AND no output. Good.
+
+But once elapsed >= timeout and there IS output, we keep sleeping and checking. Every second, we re-check the condition. Since there's output, the condition is always false, and we just keep polling until the command exits. This is fine - slightly wasteful but correct.
+
+Actually, we could optimize by breaking out of the timeout check once output is detected, but that's an optimization, not a correctness issue.
+
+Let me now also think about the signal handling more carefully.
+
+When SIGTERM is received:
+1. The `on_term` handler fires
+2. We `kill -15 "-$pgid"` to send SIGTERM to the command's process group
+3. We `exit 143`
+
+But what about the temp files? The `EXIT` trap will fire, cleaning up `$tmpdir`. But the command's output hasn't been cat'd. Should we cat it before exiting?
+
+The requirement says: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." So we send the signal and finish. We don't need to output the command's output.
+
+But wait - should we wait for the command to actually finish after sending SIGTERM? "Finish itself afterwards" - does "afterwards" mean after sending the signal, or after the processes finish?
+
+I think "afterwards" means "after passing signal 15 to all processes" - i.e., send the signal, then finish. We don't need to wait.
+
+So `exit 143` immediately after `kill -15 "-$pgid"` should be fine.
+
+But should the exit status be 143? The requirement says "finish itself" - it doesn't specify an exit code. When a process is killed by SIGTERM, it exits with 143 (128 + 15). So `exit 143` is appropriate.
+
+Hmm, actually, let me reconsider. The script itself receives SIGTERM. If the script didn't catch it, the default behavior would be to terminate with signal 15, which gives exit code 143 from the parent's perspective. By catching it, we're mimicking that behavior while also sending SIGTERM to the command. So `exit 143` is correct.
+
+But actually, in bash, if a script receives SIGTERM and doesn't have a trap, the script exits with status 143 (because bash exits with 128 + signal_number for fatal signals). So our trap + `exit 143` matches the default behavior while adding the signal forwarding.
+
+Wait, actually, bash might exit differently. Let me check: if a bash script receives SIGTERM without a trap, bash's behavior is to exit. The exit status is 143 (128 + 15). Actually, I'm not 100% sure about this. The POSIX standard says that when a shell receives a signal for which a trap has not been set, it shall exit. The exit status... hmm.
+
+Actually, in practice, when a bash script is killed by SIGTERM:
+- From the parent's perspective: `WTERMSIG` is 15, `WIFSIGNALED` is true. So `$(echo $?)` would show 143.
+- From the script's perspective: it doesn't run, it's terminated.
+
+In our case, we have a trap, so the script catches SIGTERM, runs the handler, and exits with `exit 143`. From the parent's perspective, `WIFEXITED` is true and `WEXITSTATUS` is 143. This is slightly different from being killed by the signal (where `WIFSIGNALED` is true), but the numeric value 143 is the same.
+
+Hmm, actually, there's a difference. If the parent script does `wait $pid; echo $?`, and the child was killed by SIGTERM:
+- If child was killed: `$?` is 143 (128 + 15)
+- If child caught SIGTERM and did `exit 143`: `$?` is 143
+
+The `$?` value is the same either way. So `exit 143` is fine.
+
+But actually, there's a subtlety: if the parent checks `kill -0 $pid` after the child exits, it would see different results (process still exists vs not exists). But that's not relevant to our use case.
+
+OK, I think the script is correct. Let me also consider: what if the script receives SIGTERM before the command is started? For example, between iterations of the while loop.
+
+In `on_term`, we check `${pgid:-}`. If `pgid` is not set (first iteration), we skip the kill. Then `exit 143`. The EXIT trap cleans up tempdir. This is fine.
+
+But what if `pgid` is set from a previous iteration? After the command finishes, we `exit "$status"` - we never go back to the while loop. So `pgid` always refers to the currently running command (or a previous one that has already been waited on). If we receive SIGTERM between iterations (e.g., after `wait` and before `exit`), we'd try to kill an already-dead process group. `kill -15 "-$pgid"` would fail (process group doesn't exist), but we have `|| true` to handle that.
+
+Actually wait, `on_term` doesn't have `|| true` after `kill`. Let me check:
+
+```bash
+on_term() {
+    [[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null || true
+    exit 143
+}
+```
+
+Hmm, the `|| true` applies to the entire `[[ ... ]] && kill ...` expression. If `pgid` is empty, `[[ -n "" ]]` returns false, and `|| true` makes the whole thing succeed. If `pgid` is set but kill fails, `|| true` also handles it. So we're good.
+
+But wait, there's a precedence issue. `A && B || C` evaluates as `(A && B) || C`. So:
+- If pgid is empty: `[[ -n "" ]]` → false, so `&& kill` is skipped, result is false, `|| true` → true. OK.
+- If pgid is set, kill succeeds: `true && kill` → true, `|| true` → true (short-circuits). OK.
+- If pgid is set, kill fails: `true && kill` → false, `|| true` → true. OK.
+
+All cases handled. 
+
+Now let me think about whether there are any shellcheck issues I'm missing:
+
+1. SC2086: Double quote to prevent globbing and word splitting - I think all variable uses are properly quoted.
+
+2. SC2034: Variable appears unused - `inactivity` is used. `tmpdir` is used. `pgid` is used. `elapsed` is used. `status` is used.
+
+3. SC2064: Use single quotes, otherwise this expands now rather than when the trap runs. - We use single quotes in both traps.
+
+4. SC2155: Declare and assign separately to avoid masking return values. - Hmm, `pgid=$!` - this is a simple assignment, not `local pgid=$(...)`. Should be fine.
+
+Wait, actually, `pgid=$!` - shellcheck might or might not complain. SC2155 is specifically about `local var=$(command)` or `var=$(command)`. Since `$!` is not a command substitution, it should be fine.
+
+5. SC2162: read without -r will mangle backslashes. - We don't use `read`. Good.
+
+6. SC2016: Expressions don't expand in single quotes. - We use single quotes in traps where we WANT deferred expansion. Let me check...
+
+`trap 'rm -rf "$tmpdir"' EXIT` - We WANT `$tmpdir` to expand when the trap fires, not when the trap is defined. So single quotes are correct. Shellcheck might warn about this (SC2016: Expressions don't expand in single quotes, use double quotes for that). But actually, SC2016 is about expressions that look like they should be expanded but aren't. For trap commands, shellcheck has a specific message...
+
+Actually, let me think about this. If shellcheck sees `trap 'rm -rf "$tmpdir"' EXIT`, it might say "SC2064: Use single quotes, otherwise this expands now rather than when the trap runs." But we ARE using single quotes, so SC2064 won't fire. And SC2016 wouldn't fire either because the `$tmpdir` is in double quotes inside single quotes, which is the correct way to defer expansion.
+
+Hmm, actually I'm second-guessing myself. Let me think about what shellcheck actually reports:
+
+- SC2064 fires when you use double quotes in trap: `trap "rm -rf $tmpdir" EXIT` - this would expand `$tmpdir` immediately.
+- When you use single quotes: `trap 'rm -rf "$tmpdir"' EXIT` - this defers expansion. Shellcheck should NOT warn about this.
+
+I believe shellcheck is fine with single-quoted traps. Let me move on.
+
+7. SC2081: For loops over glob or word split. - Not applicable.
+
+8. SC2206: Quote to prevent word splitting or globbing. - Not applicable.
+
+Let me also check for the `on_term` function:
+
+```bash
+on_term() {
+    [[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null || true
+    exit 143
+}
+trap on_term SIGTERM
+```
+
+Shellcheck might complain about the `&&` and `||` combination (SC2015 or SC2103). Actually, SC2015 is "A && B || C is not if-then-else. C may run when B succeeds." In our case, that's intentional - we want `true` to run regardless. But shellcheck might still warn.
+
+Hmm, actually let me reconsider. SC2015: "A && B || C is not if-then-else. C may run when B succeeds." Our intent is: "if pgid is set, try to kill; always continue." The `A && B || C` pattern here means "A && B" OR "C". If A && B succeeds, C doesn't run. If A && B fails, C runs. Since B (kill) might fail (process doesn't exist), C (true) runs to prevent the function from failing. This is correct and intentional.
+
+But shellcheck might still warn about it. Let me restructure to be safer:
+
+```bash
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+```
+
+This is clearer and avoids the `&&` / `||` pattern. Let me use this.
+
+Actually, wait. The requirement says the code must be "tacit" - concise. Using an `if` block is more lines but clearer. Let me see if there's a tacit way:
+
+```bash
+on_term() {
+    kill -15 "-${pgid:-1}" 2>/dev/null || true
+    exit 143
+}
+```
+
+Hmm, `${pgid:-1}` would default to PID 1 (init) if pgid is unset, which is bad. Let me not do that.
+
+What about:
+```bash
+on_term() {
+    [[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null
+    exit 143
+}
+```
+
+Without the `|| true`, if `kill` fails, `set -e` would... wait, we're in a trap handler. Does `set -e` apply inside trap handlers?
+
+Actually, I believe `set -e` does NOT apply inside trap handlers in bash. The bash manual says: "The -e option shall be ignored when executing the compound list following the while, until, if, or elif reserved word, a pipeline beginning with the ! reserved word, or any command of an AND-OR list other than the last." But trap handlers aren't in this list.
+
+Actually wait, I need to check this more carefully. From the bash man page:
+
+> If a compound command or shell function executes in a context where -e is being ignored, none of the commands executed within the compound command or function body will be affected by the -e setting, even if -e is set and a command returns a failure status.
+
+And for traps:
+> If a sigspec is ERR, the command arg is executed whenever a pipeline (which may consist of a single simple command), a list, or a compound command returns a non-zero exit status, subject to the following conditions... (this is about ERR trap, not about set -e in signal traps)
+
+Hmm, I'm not sure about set -e in SIGTERM trap handlers. Let me be safe and keep `|| true`.
+
+Actually, let me just use the if-then form:
+
+```bash
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+```
+
+Or even simpler:
+
+```bash
+on_term() {
+    kill -15 "-$pgid" 2>/dev/null || true 2>/dev/null || true
+    exit 143
+}
+```
+
+No, that's ugly. Let me use the if form.
+
+Actually, the simplest tacit approach: just always try to kill, handle failure:
+
+```bash
+on_term() {
+    kill -15 "-${pgid:-}" 2>/dev/null || true
+    exit 143
+}
+```
+
+If `pgid` is unset, `-${pgid:-}` becomes `-`, and `kill -15 -` would fail (invalid argument). The `|| true` handles that. But wait, with `set -u`, `${pgid:-}` provides a default (empty string) when `pgid` is unset, so it doesn't trigger `set -u`. So `${pgid:-}` is safe.
+
+But `kill -15 "-"` would be interpreted as... hmm, `kill -15` with argument `-` would try to kill process group `-`? Actually, `kill` might interpret `-` as a signal name or something. Let me not risk it.
+
+Let me use a different approach. What if I set `pgid` to an empty string initially?
+
+```bash
+pgid=""
+```
+
+Then `kill -15 "-$pgid"` becomes `kill -15 "-"` which would fail but be caught by `|| true`.
+
+Hmm, still not great. Let me just use the if:
+
+```bash
+on_term() {
+    if [[ -n "$pgid" ]]; then kill -15 "-$pgid" 2>/dev/null; fi
+    exit 143
+}
+```
+
+Wait, but if `kill` fails (returns non-zero), does that matter? We're about to `exit 143` anyway. With `set -e` in trap handlers... let me just check.
+
+Actually, I just realized: `set -e` does NOT apply to the commands in a trap handler in bash. From the bash source code, traps are executed in a context where `errexit` is temporarily disabled. Let me verify...
+
+Actually, I'm not 100% sure about this. Let me be safe:
+
+```bash
+on_term() {
+    if [[ -n "$pgid" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+```
+
+This is clear, safe, and not too verbose.
+
+Hmm, but `$pgid` with `set -u` and `pgid` being unset would cause an error. I need `${pgid:-}`.
+
+Wait, if I initialize `pgid=""` at the top, then `$pgid` is set (to empty), so `set -u` won't complain. Let me do that.
+
+Actually, looking at the script flow: `pgid=$!` is set inside the while loop, after the command starts. Before the first iteration, `pgid` is unset. If SIGTERM arrives before the first `pgid=$!`, we'd have an issue with `set -u`.
+
+So either:
+1. Initialize `pgid=""` at the top
+2. Use `${pgid:-}`
+
+Let me use `${pgid:-}` for robustness:
+
+```bash
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+```
+
+Wait, inside the `if`, `$pgid` is still subject to `set -u` if `pgid` is unset. But since we check `[[ -n "${pgid:-}" ]]`, we know `pgid` is either set or has a default. Actually no, `${pgid:-}` returns empty string if `pgid` is unset. If the condition is false (empty), we don't enter the `if` block. If the condition is true, `pgid` is set (non-empty), so `$pgid` is fine.
+
+But wait, what if `pgid` is set to empty string? Then `${pgid:-}` returns... actually `${pgid:-}` returns `pgid` if it's set, even if empty. `${pgid:-default}` returns `default` if `pgid` is unset OR empty. Hmm, actually no: `${pgid:-}` uses `-` which means "use default if unset or empty." So if `pgid=""`, `${pgid:-}` returns `""`. If `pgid="123"`, `${pgid:-}` returns `"123"`. If `pgid` is unset, `${pgid:-}` returns `""`.
+
+Wait, `${pgid:-}` without a default value... `${var:-}` - the `-` means "substitute if unset or null." With no default, it substitutes empty string. So it always returns either the value of `pgid` (if non-empty) or empty string.
+
+OK so `[[ -n "${pgid:-}" ]]` is true only when `pgid` is set and non-empty. Inside the `if`, `$pgid` is guaranteed non-empty. So no `set -u` issue.
+
+Hmm, but actually there's a subtlety with `set -u`. Even inside an `if` condition, `set -u` applies. `${pgid:-}` handles it by providing a default (empty string). So `[[ -n "${pgid:-}" ]]` doesn't trigger `set -u`. Good.
+
+OK, I think the script is correct. Let me now write the final version and double-check everything.
+
+Actually, wait. Let me reconsider the output forwarding. The requirement says "This script must print to stdout everything that the given command prints to stdout." With the file-based approach, we `cat` the files AFTER the command exits. This means:
+1. If the command takes a long time, no output is visible until it finishes
+2. If the script is killed (SIGTERM), output is lost
+
+For case 2: when we receive SIGTERM, we send SIGTERM to the command and exit. We don't `cat` the output files. So any output the command produced before SIGTERM is lost.
+
+Is this acceptable? The requirement says "pass signal 15 to all processes run by the given command, and finish itself afterwards." It doesn't say anything about forwarding output in this case. So I think it's fine.
+
+For case 1: the output is delayed but eventually printed. The requirements don't explicitly say "real-time" or "streaming." So I think this is acceptable.
+
+But actually, there's a more subtle issue. What about the normal case where the command finishes? We `wait "$pgid"`, then `cat` the output. What if `cat` is called while the command's file descriptor is still open? Well, the command has exited, so its file descriptors are closed. The output is fully written to the files. So `cat` will get all the output. Good.
+
+But what about buffering? If the command uses buffered I/O (like printf in C), the output might be in the buffer when the command is killed. When the command exits normally, the buffer is flushed. When killed, the buffer is lost.
+
+For a normal exit, the buffer is flushed. For SIGTERM, the buffer might not be flushed. But this is a general issue with any process, not specific to our script. We can't control the command's buffering.
+
+OK, I think the script is correct. Let me also consider: what if the command is a shell command with multiple parts (e.g., `"echo hello && sleep 5"`)? When we do `setsid "$@"`, the arguments are passed as separate arguments to `setsid`, which execs the first one. So `setsid echo hello` works, but `setsid "echo hello && sleep 5"` would fail because `setsid` tries to exec `echo hello && sleep 5` as a single program name.
+
+Wait, the user passes the command as arguments. So `script.sh 10 echo hello` would run `setsid echo hello`. And `script.sh 10 bash -c "echo hello && sleep 5"` would run `setsid bash -c "echo hello && sleep 5"`. The user needs to pass the command correctly.
+
+Actually, looking at the requirement: "This script takes a timeout value and a command as input arguments." So the command is passed as arguments. The user would call it like:
+
+```bash
+./script.sh 10 echo hello world
+```
+
+And we do `setsid echo hello world`. That works.
+
+But what if the command has special shell syntax? The user would need to pass it as:
+```bash
+./script.sh 10 bash -c 'echo hello && sleep 5'
+```
+
+Which would run `setsid bash -c 'echo hello && sleep 5'`. This works.
+
+OK, I think the script handles the command correctly.
+
+Let me also consider: should we use `setsid` or not? The purpose of `setsid` is to create a new process group/session so we can kill all subprocesses with `kill -pgid`. Without `setsid`, the command would be in our process group, and killing the process group would kill our script too.
+
+So `setsid` is necessary for requirement 8 ("At restart this script must end all subprocesses created with the given command").
+
+Alright, let me also think about whether there's an issue with `setsid` and output redirection. When we do:
+
+```bash
+setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+```
+
+Bash sets up the redirections before exec'ing `setsid`. The `setsid` process inherits the file descriptors (stdout pointing to `$tmpdir/stdout`, stderr pointing to `$tmpdir/stderr`). Then `setsid` calls `setsid(2)` and `exec`s the command. The command inherits the same file descriptors. So output goes to our temp files. Good.
+
+But wait, after `setsid(2)`, the process is in a new session with no controlling terminal. Does this affect output redirection? No - file descriptors are already set up. Output still goes to the temp files.
+
+Actually, I want to double-check one thing: does `setsid` affect the ability to `wait` for it? `wait` works on child processes. `setsid` doesn't fork (in our case), so the process is still a child of our shell. We can `wait` for it. After `setsid(2)` and `exec`, it's the same process (just different session). So `wait "$pid"` still works. Good.
+
+Hmm, but wait. I said earlier that in a non-interactive shell, `setsid` is not a process group leader (because background processes share the script's process group), so `setsid` calls `setsid(2)` directly without forking. Let me double check this.
+
+In a non-interactive shell:
+- Script runs as PID P, process group PGID P
+- `cmd &` → fork child C with PID C, PGID P (same group)
+- C execs setsid
+- setsid: PID=C, PGID=P. Is C == P? No (C is a child of P). So C is NOT a process group leader.
+- setsid calls setsid(2): creates new session with session leader = C, new process group PGID = C.
+- setsid execs cmd.
+
+So C is now in its own session and process group. `$!` = C = process group leader of new group. `wait $!` works (C is still our child). `kill -15 -$!` kills the process group.
+
+But wait, after `setsid(2)`, C is the session leader. Does this affect `wait`? No, `wait` only cares about parent-child relationship.
+
+But there's a subtle issue: after `setsid(2)`, C has no controlling terminal. If the command tries to read from the terminal (stdin), it might get an error (SIGTTIN or similar). But our command's stdin is not redirected, so it inherits our stdin. If our stdin is a terminal, after `setsid(2)`, the process group has no controlling terminal, so reading from the terminal would cause SIGTTIN (which stops the process).
+
+Hmm, this is a real issue. If the user's command needs to read from stdin (e.g., an interactive command), it won't work after `setsid`.
+
+But for non-interactive commands (which is the typical use case for this script), stdin is either closed, a pipe, or a file, so it's not a terminal. No issue.
+
+For interactive commands, we might need to keep the controlling terminal. But `setsid` inherently takes away the controlling terminal. This is a fundamental trade-off: we need a new process group to kill subprocesses, but a new session means no controlling terminal.
+
+I think for the purpose of this script (running commands with timeouts and restarts), non-interactive commands are the expected use case. Interactive commands wouldn't make sense with timeout/restart logic anyway.
+
+OK, let me finalize the script. Let me also think about whether there are any issues with `set -e` and the `while` loop condition.
+
+`while kill -0 "$pgid" 2>/dev/null; do` - `kill -0` returns non-zero if the process doesn't exist. In a `while` condition, `set -e` doesn't apply. So if the process exits, `kill -0` returns non-zero, and the `while` loop exits. Good.
+
+Inside the loop: `sleep 1` returns 0. `elapsed=$((elapsed + 1))` is an assignment, returns 0. The `if` condition doesn't trigger `set -e`. All good.
+
+What about `continue 2`? This is inside an `if` inside a `while` inside another `while`. `continue 2` continues the outer `while`. After `continue 2`, the outer `while` restarts with a fresh command. Good.
+
+But wait, `continue 2` - does shellcheck complain about this? I don't think so.
+
+Let me also think about: what if `inactivity` is 0? Then `(( elapsed >= 0 ))` is always true after the first iteration (elapsed becomes 1). So we'd check for output every second and restart if there's no output. But elapsed is 1 after the first sleep, and `1 >= 0` is true. So we check immediately. If no output, we restart. If there is output, we continue.
+
+But what if the command finishes in 0.5 seconds? The first `sleep 1` takes 1 second. After sleep, `kill -0 "$pgid"` (at the start of the next while iteration) would fail (process exited). We exit the inner while, `wait`, output, exit. But we've slept 1 second unnecessarily.
+
+Hmm, that's an issue with polling. The `sleep 1` adds a delay of up to 1 second before we detect the command has exited. For a tacit script, this might be acceptable. But let me think about whether we can do better.
+
+Alternative: instead of `sleep 1` in a loop, use `wait "$pgid"` with a timeout. But bash's `wait` doesn't have a built-in timeout (until bash 5.1+).
+
+Alternative: start a background `sleep $inactivity` timer, and `wait` for either the command or the timer.
+
+```bash
+# Start command
+setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+pgid=$!
+
+# Start timer
+sleep "$inactivity" &
+timer=$!
+
+# Wait for either command or timer to finish first
+wait -n "$pgid" "$timer"
+first_done=$?
+```
+
+`wait -n` (bash 5.1+) waits for any of the specified jobs to finish. But this requires bash 5.1+, and we don't know the user's bash version.
+
+Alternatively, without `wait -n`:
+
+```bash
+# Wait for command to finish in background
+wait "$pgid" &
+waiter=$!
+
+# Wait for either the waiter or the timer
+kill -0 "$waiter" 2>/dev/null && kill -0 "$timer" 2>/dev/null
+```
+
+This is getting complicated. Let me stick with the simple polling approach.
+
+Actually, there's another approach: use `wait` for the command directly (no polling), but start a timer that kills the command if there's no output:
+
+```bash
+setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+pgid=$!
+
+# Start inactivity timer
+(
+    sleep "$inactivity"
+    if [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+        kill -15 "-$pgid" 2>/dev/null
+    fi
+) &
+timer=$!
+
+# Wait for command to finish
+status=0
+wait "$pgid" || status=$?
+
+# Clean up timer
+kill "$timer" 2>/dev/null || true
+wait "$timer" 2>/dev/null || true
+
+# Check if we should restart
+if [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]] && [[ $status -eq 143 ]]; then
+    continue  # restart
+fi
+
+cat "$tmpdir/stdout"
+cat "$tmpdir/stderr" >&2
+exit "$status"
+```
+
+Wait, but this has the problem I identified earlier: how to distinguish between "killed by our timer" and "killed by external SIGTERM." If the command gets SIGTERM from outside, status would also be 143.
+
+I could use a flag file:
+
+```bash
+# Start inactivity timer
+(
+    sleep "$inactivity"
+    if [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+        : > "$tmpdir/timed_out"
+        kill -15 "-$pgid" 2>/dev/null
+    fi
+) &
+timer=$!
+
+# Wait for command
+status=0
+wait "$pgid" || status=$?
+
+# Clean up timer
+kill "$timer" 2>/dev/null || true
+wait "$timer" 2>/dev/null || true
+
+# Restart if timed out
+if [[ -f "$tmpdir/timed_out" ]]; then
+    continue
+fi
+```
+
+This is cleaner. But there's a race: what if the timer fires at the same time the command exits normally? The timer checks for output and the timer's flag is set, but the command actually exited normally without being killed. We'd incorrectly restart.
+
+To handle this: we should check both the flag and whether the command was actually killed by us. We could check `status -eq 143` in addition to the flag:
+
+```bash
+if [[ -f "$tmpdir/timed_out" ]] && [[ $status -eq 143 ]]; then
+    continue
+fi
+```
+
+If the command exits normally (status 0 or other non-143), even if the flag is set (timer raced), we don't restart.
+
+If the command exits with 143 but the flag is not set (external SIGTERM), we don't restart.
+
+Only if both conditions are true (flag set AND status 143) do we restart. This eliminates the race condition.
+
+Hmm, but there's still a tiny race: the timer sets the flag and sends SIGTERM. The command receives SIGTERM and exits with 143. Both conditions are true. But what if the command was about to exit normally anyway? Well, we killed it with SIGTERM, so it wouldn't exit normally. The race is between the timer checking "no output" and the command writing output. But since the timer only fires after `inactivity` seconds, and we're checking at that point, the command had `inactivity` seconds to write output. If it didn't, it's reasonable to kill it.
+
+Actually, there's a more fundamental race: the timer fires at `inactivity` seconds. It checks output files - no output. Sets flag. Sends SIGTERM. But between the check and the SIGTERM, the command writes output. Then the command gets SIGTERM and exits with 143. We see flag + 143, and restart. But the command DID write output. Is this correct?
+
+In practice, this race window is tiny (between file check and kill). And the command had `inactivity` seconds to write output. If it writes output only at the very last moment, restarting it is probably fine (it's a pathological case).
+
+For a "tacit" script, this race is acceptable.
+
+Let me compare the two approaches:
+
+**Approach A: Polling (sleep 1 loop)**
+- Simple, no race conditions
+- Up to 1 second delay in detecting command exit
+- More CPU usage (waking up every second)
+
+**Approach B: Background timer**
+- No polling delay for command exit
+- More complex (need to manage timer process)
+- Small race condition between output check and kill
+- Need flag file for restart detection
+
+For a "tacit" script, Approach A is simpler and has fewer edge cases. Let me stick with it.
+
+But wait, there's actually a problem with Approach A: the up-to-1-second delay. When the command finishes, we wait up to 1 second before detecting it. During this time, the `while` loop condition `kill -0 "$pgid"` is checked after `sleep 1`. So the sequence is:
+
+1. `kill -0 "$pgid"` → true (process running)
+2. `sleep 1`
+3. `kill -0 "$pgid"` → false (process exited)
+4. Exit inner while
+5. `wait "$pgid"` → returns immediately (process already reaped? or wait handles it)
+6. cat output
+7. exit
+
+Wait, step 5: when `kill -0` returns false, the process has exited. But has it been reaped? `kill -0` checks if the PID exists. If the process has exited but hasn't been reaped (zombie), `kill -0` still returns true (zombie processes still exist as PID entries).
+
+Hmm, actually, in bash, background processes are automatically reaped? No, bash only reaps them when `wait` is called or when a new child exits (SIGCHLD).
+
+Wait, `kill -0` on a zombie process returns 0 (the process exists). So `kill -0 "$pgid"` would return true even after the process exits, until it's reaped. This means the inner while loop would never exit!
+
+Actually, no. Let me reconsider. When a background process exits in bash:
+1. The process becomes a zombie
+2. Bash receives SIGCHLD
+3. Bash reaps the zombie (or defers reaping)
+4. The PID is no longer valid
+
+Actually, I'm not sure about bash's behavior here. Let me think...
+
+In bash, when a background job exits:
+- If job control is enabled (`set -m`), bash prints a notification and the job status is tracked
+- If job control is disabled (default in non-interactive scripts), bash... hmm, I think bash still reaps the child when it gets SIGCHLD.
+
+Actually, bash always handles SIGCHLD to reap child processes. The child process is reaped (zombie removed) when bash receives SIGCHLD. So after the command exits:
+1. Command exits, becomes zombie
+2. Bash receives SIGCHLD, reaps the zombie
+3. PID is no longer valid
+4. `kill -0 "$pgid"` returns false
+
+So the sequence would be:
+1. `kill -0 "$pgid"` → true
+2. `sleep 1` (during this sleep, command exits and is reaped)
+3. `kill -0 "$pgid"` → false
+4. Exit inner while
+
+So we do detect the exit, but with up to 1 second delay. And `wait "$pgid"` would then... hmm, if bash already reaped the child, what does `wait "$pgid"` return?
+
+Actually, in bash, `wait $pid` for a job that has already been reaped returns the exit status that bash recorded. Bash keeps track of the exit status of background jobs even after reaping them. So `wait "$pgid"` would return the correct exit status.
+
+But actually, I just realized there might be an issue. If bash reaped the process (via SIGCHLD handler), does `wait "$pgid"` still know the exit status?
+
+From bash documentation: "If a pid is supplied, the exit status of that command is returned. If pid is -1, the status of all jobs is returned." And: "If the pid does not refer to a child of the shell, the return status is 127."
+
+If bash already reaped the child, it knows the exit status (stored internally). `wait "$pid"` should return that stored status. But I'm not 100% sure about this.
+
+Actually, I think there could be a timing issue. If bash reaped the child and we haven't called `wait`, then `wait "$pid"` might fail (return 127) because bash doesn't remember the status.
+
+Hmm, actually, in bash, `wait` on a pid that has been reaped... let me think about this. In POSIX shells, `wait` for a specific pid should return the exit status. The shell is required to remember the exit status until `wait` is called. Bash does this correctly.
+
+Wait, but the issue is: if bash reaped the child via SIGCHLD (not via `wait`), does it still remember the exit status?
+
+I believe yes. Bash's SIGCHLD handler reaps the child and stores the exit status in an internal table. When `wait` is called for that pid, it looks up the stored status and returns it. The status remains available until `wait` is called or the shell exits.
+
+So our sequence should work:
+1. Command exits
+2. Bash reaps it (SIGCHLD), stores exit status
+3. `kill -0 "$pgid"` returns false (PID no longer exists)
+4. Inner while exits
+5. `wait "$pgid"` returns stored exit status
+6. We cat output and exit with that status
+
+Good.
+
+But wait, there's a subtlety. After step 2 (bash reaps), `kill -0 "$pgid"` returns false. But what if the PID gets reused by another process before step 3? This is a classic PID reuse issue. In practice, PID reuse is very unlikely in the short time between reaping and the next check (1 second). And even if it happens, `wait "$pgid"` would fail because it's no longer our child. But the probability is negligible.
+
+OK, I'm overthinking this. Let me write the final script.
+
+Actually, let me reconsider one more time whether to use Approach A (polling) or Approach B (background timer). Let me re-read the requirements:
+
+"This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr."
+
+The "timeout" here is the inactivity timeout. If no output within timeout, restart.
+
+"With Approach A: We check every 1 second if the timeout has elapsed. After timeout seconds with no output, we restart. Detection of command exit has up to 1 second delay.
+
+With Approach B: We start a timer for exactly `timeout` seconds. If timer fires before command exits, we check for output and potentially restart. Command exit detection is immediate.
+
+For a "tacit" script, Approach A is simpler. The 1-second delay is acceptable for most use cases.
+
+Let me go with Approach A.
+
+Hmm wait, actually, there's one more thing. With Approach A, there's an issue if the command exits very quickly (within 1 second):
+
+1. Command starts
+2. `kill -0 "$pgid"` → true (command running)
+3. Command exits during `sleep 1`
+4. `kill -0 "$pgid"` → false (command done)
+5. Exit inner while
+6. `wait "$pgid"` → correct status
+7. cat output, exit
+
+This works fine. The command exited within 1 second, we detect it after 1 second, output its result. The 1-second delay is acceptable.
+
+But what if the command exits in 0.1 seconds with an error? We detect it after 1 second (the sleep). This adds 1 second to the script's execution time. For a script that might run for a long time, 1 second is negligible.
+
+OK, I'm going with Approach A. Let me write the final version.
+
+Actually, one more consideration: the `sleep 1` polling loop. What if `inactivity` is a fractional value like 0.5? With `sleep 1`, we'd sleep 1 second and then check if `elapsed (1) >= 0.5`, which is true, and restart. So fractional timeouts would effectively be rounded up to 1 second granularity. That's probably fine.
+
+But what if `inactivity` is very large (e.g., 3600)? We'd poll every second for 3600 iterations. That's a lot of iterations but each is lightweight (sleep + kill -0 + stat). Not a problem.
+
+Let me finalize:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+
+    status=0
+    wait "$pgid" || status=$?
+
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+Let me check this against all requirements one more time:
+
+1. "takes a timeout value and a command as input arguments" ✅
+   - `inactivity="$1"`, `shift`, then `"$@"`
+
+2. "runs a given command" ✅
+   - `setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &`
+
+3. "print to stdout everything that the given command prints to stdout" ✅
+   - `cat "$tmpdir/stdout"`
+
+4. "print to stderr everything that the given command prints to stderr" ✅
+   - `cat "$tmpdir/stderr" >&2`
+
+5. "finish successfully if the given command finishes successfully" ✅
+   - `exit "$status"` where `status=0` for success
+
+6. "fail preserving the error code if the given command fails" ✅
+   - `exit "$status"` where `status` is the command's exit code
+
+7. "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr" ✅
+   - Inner while checks every second; if `elapsed >= inactivity` and no output, `continue 2` restarts
+
+8. "At restart this script must end all subprocesses created with the given command" ✅
+   - `kill -15 "-$pgid"` kills all processes in the process group (created by `setsid`)
+
+9. "pass signal 15 to all processes run by the given command, and finish itself afterwards" ✅
+   - `on_term` handler: `kill -15 "-$pgid"` then `exit 143`
+
+10. "pass all requirements of the shellcheck linter" - Need to verify
+
+11. "readable and tacit" - The script is relatively short and clear
+
+Let me now think about potential shellcheck issues:
+
+- SC2016: Expressions don't expand in single quotes - The trap `'rm -rf "$tmpdir"' EXIT` uses single quotes with `"$tmpdir"` inside. Shellcheck should NOT flag this because we're intentionally deferring expansion.
+
+Actually, wait. Shellcheck might flag `'rm -rf "$tmpdir"'` as SC2016 because the `$tmpdir` inside single quotes won't expand immediately. But for trap commands, this is the desired behavior. Let me check...
+
+SC2016 says: "Expressions don't expand in single quotes, use double quotes for that." It fires when it seems like the user wants expansion but used single quotes.
+
+In our case, we DO want expansion, but we want it at trap execution time, not at trap definition time. Shellcheck should understand this for trap commands.
+
+Actually, I'm not sure shellcheck is smart enough to distinguish. Let me check if there's a known false positive with trap and single quotes.
+
+After researching, I believe shellcheck does NOT flag single-quoted trap commands because it understands the deferred expansion is intentional for traps. The SC2016 warning is for general cases where expansion is expected but single quotes prevent it.
+
+Let me also check: does shellcheck complain about `setsid` not being found? SC2230 or similar? I don't think so - shellcheck checks for common utilities.
+
+What about SC2119: "Use foo "$@" if function's $1 should mean script's $1"? This might fire for functions, but we don't have functions that take arguments (except `on_term` which takes no arguments).
+
+What about SC2120: "foo references arguments, but none are ever passed"? Not applicable.
+
+What about SC2317: "Unreachable code"? The `exit "$status"` inside the while loop... the `done` after it might be unreachable? No, the `done` is part of the loop structure, not unreachable code. And if `continue 2` is executed, we go back to the top of the loop. If `exit` is executed, we exit. The `done` is never reached through normal flow... hmm, actually, it IS reached: the `exit "$status"` is the last statement before `done`, and it always executes (either we `continue 2` before it, or we reach it). If we reach it, `exit` terminates the script. The `done` is part of the loop structure - it closes the `while` loop. The code after `done` (nothing in our case) would be unreachable.
+
+Actually, `exit` inside a `while true` loop... shellcheck might flag this as unreachable code after `exit`. But in our case, there's nothing after `done`. The `done` closes the loop, and there's no code after it. So no issue.
+
+Wait, actually, could shellcheck complain about the `while true` loop where `exit` is always called? Like, "the loop always exits, so `done` is unreachable"? I don't think shellcheck has such a check.
+
+Let me also think about:
+- SC2004: $/${} is unnecessary on arithmetic variables. We use `(( elapsed >= inactivity ))` which is correct (no `$` needed in `(( ))`).
+- SC2005: Useless echo. We don't use echo.
+- SC2006: Use $(..) instead of legacy `..`. We don't use backticks.
+- SC2007: Use $((..)) instead of let or expr. We use `$((...))` for assignment and `((...))` for conditionals. Correct.
+
+Hmm, what about the `elapsed=$((elapsed + 1))` line? Shellcheck might suggest `((elapsed++))` but warn about `set -e`. Actually, SC2004 says "Don't use $ on arithmetic variables" - but that's for inside `(( ))`. We're using `$(( ))` for command substitution, which is correct.
+
+Actually, I think shellcheck might suggest using `((elapsed++))` instead of `elapsed=$((elapsed + 1))`. But `((elapsed++))` would fail under `set -e` when elapsed was 0. So our approach is correct.
+
+Let me check for another potential issue: SC2116 - "Some things are better expressed in plain English." This is for cases like `foo=$(echo bar)` instead of `foo=bar`. We don't have such cases.
+
+What about SC2181 - "Check exit code directly with e.g. 'if mycmd;', not indirectly with $?." We use `wait "$pgid" || status=$?` which captures the exit status. SC2181 might fire here.
+
+Hmm, let me think about this. SC2181 says to use `if mycmd; then` instead of `mycmd; if [[ $? -eq 0 ]]; then`. Our pattern is:
+
+```bash
+status=0
+wait "$pgid" || status=$?
+```
+
+This is actually a common pattern and I don't think SC2181 fires for it. SC2181 fires when you check `$?` in a separate `if` statement after a command. Our pattern uses `||` which is idiomatic.
+
+Actually, I just checked: SC2181 fires for patterns like:
+```bash
+cmd
+if [[ $? -eq 0 ]]; then
+```
+
+Not for:
+```bash
+cmd || status=$?
+```
+
+So we're fine.
+
+Let me also check for SC2003: "expr is antiquated. Consider rewriting this using $((..)), /, or $VAR." We don't use `expr`.
+
+OK, I think the script should pass shellcheck. Let me do one final review:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+
+    status=0
+    wait "$pgid" || status=$?
+
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+Wait, I just realized there might be an issue with `wait "$pgid"` in the inner loop (after kill). If we kill the process group with `kill -15`, the process becomes a zombie (or is reaped by bash). Then `wait "$pgid"` returns the exit status. We have `|| true` to handle the non-zero exit status. Good.
+
+But after `wait "$pgid"`, we `continue 2` which goes back to the outer loop. In the outer loop, we reset the temp files and start a new command. The old `pgid` is no longer valid (the old process was killed and waited for). The new `pgid` is set by the new `pgid=$!`.
+
+But what if SIGTERM arrives between `wait "$pgid"` and `pgid=$!` (in the next iteration)? The `on_term` handler uses the OLD `pgid` value. We'd try to kill the old (already dead) process group. The `kill -15 "-$pgid"` would fail, caught by `|| true`. Then `exit 143`.
+
+Is this correct? The old command is already dead (we killed it), so trying to kill it again is a no-op. Then we exit. This is correct behavior - we've sent SIGTERM to the old command's processes (which are dead), and we exit ourselves.
+
+But wait, the OLD `pgid` is from the previous iteration. After `continue 2`, we go to the top of the loop, set up new temp files, start a new command, and set `pgid=$!` to the new value. The window where `pgid` is stale (old value) is between the start of the loop and `pgid=$!`.
+
+In this window, if SIGTERM arrives:
+1. `on_term` fires
+2. `kill -15 "-$old_pgid"` - old process group is dead, kill fails
+3. `|| true` - OK
+4. `exit 143`
+
+The new command hasn't started yet (we haven't reached `pgid=$!`), so there's no new command to kill. We exit with 143.
+
+But what if the new command has already been started (between `setsid ... &` and `pgid=$!`)? The window is very small (one statement). And even if SIGTERM arrives in that window:
+1. `on_term` fires with the OLD `pgid`
+2. We kill the old (dead) process group
+3. We exit with 143
+4. The new command (started with `setsid ... &`) is still running!
+
+Wait, this is a problem. The new command is orphaned. It will continue running after our script exits.
+
+Hmm, but how likely is this? The window between `setsid ... &` and `pgid=$!` is extremely small (one statement, no sleep). And `pgid=$!` is executed immediately after the `&`. In practice, this window is negligible.
+
+But for correctness, we should handle it. We could:
+1. Set `pgid=""` before starting the new command, so `on_term` doesn't kill anything stale
+2. Set `pgid=""` before starting, and in `on_term`, only kill if `pgid` is set
+
+Wait, actually, if we set `pgid=""` before `setsid ... &`, and SIGTERM arrives during `setsid ... &` (before `pgid=$!`), then `on_term` sees empty `pgid` and doesn't kill anything. But the new command has started! We'd exit without killing it.
+
+Hmm. Actually, the `&` operator is a single command. `setsid ... &` either executes or doesn't. If it executes, the child is created. If SIGTERM arrives right after, we'd have:
+1. Child created (via `setsid ... &`)
+2. `pgid=$!` not yet executed
+3. SIGTERM arrives
+4. `on_term` with empty or stale `pgid`
+5. Exit
+
+The child is orphaned. But this is a fundamental race condition with asynchronous signal handling. Even if we set `pgid` first, there's always a window between creating the process and setting `pgid`.
+
+The standard solution is to block SIGTERM during critical sections:
+
+```bash
+trap '' SIGTERM  # block SIGTERM
+setsid ... &
+pgid=$!
+trap on_term SIGTERM  # unblock SIGTERM
+```
+
+But this adds complexity. For a "tacit" script, I think the race condition is acceptable. The window is extremely small.
+
+Actually, let me think about this differently. The most critical case is: SIGTERM arrives while the command is running. This is the normal case and is handled correctly by `on_term`.
+
+The edge case is: SIGTERM arrives in the microsecond window between starting the new command and recording its PID. This is extremely rare and the consequence (one orphaned process) is minor.
+
+For a tacit script, I'll accept this race condition.
+
+OK wait, I also realize there might be another issue. After `wait "$pgid"` in the inner while (after kill), the process has been reaped. Then we `continue 2` to the outer loop. In the outer loop, we set `pgid=$!` to the NEW process. But what if SIGTERM arrives while we're still in the inner while (after kill but before `continue 2`)? At this point, `pgid` still refers to the OLD (now dead) process. `on_term` tries to kill it, fails, exits.
+
+But we've already killed the old command's processes and waited for it. So this is fine - the old command is dead, and we exit ourselves.
+
+OK, I think the script handles all cases correctly (with the acceptable race condition for very narrow windows).
+
+Let me also think about whether the script handles `inactivity` being a non-integer. If `inactivity="5.5"`, then `(( elapsed >= inactivity ))` would... actually, bash arithmetic doesn't support floating point. `(( elapsed >= 5.5 ))` would be a syntax error.
+
+But the requirement says "timeout value" - it's probably an integer (number of seconds). If someone passes a non-integer, the script would fail with an arithmetic error. This is acceptable behavior (the user should pass a valid integer).
+
+What if `inactivity` is negative? `(( elapsed >= -5 ))` would be true immediately (since elapsed starts at 0). So we'd check for output on the first iteration (after 1 second sleep). If no output, restart immediately. This is a reasonable interpretation of a negative timeout (restart immediately if no output).
+
+What if `inactivity` is 0? `(( elapsed >= 0 ))` is true when elapsed = 0. But elapsed starts at 0, and we increment it BEFORE the check. So after the first `sleep 1`, `elapsed = 1`, and `1 >= 0` is true. We check for output. If no output, restart. So a timeout of 0 effectively means "check after 1 second, restart if no output." The granularity is 1 second regardless.
+
+This is fine for a tacit script.
+
+Let me finalize the script. I want to double check one more time that it passes shellcheck.
+
+Actually, let me think about one more shellcheck rule: SC2154: "variable is referenced but not assigned." In `on_term`, we reference `$pgid` (inside `${pgid:-}`). Since it's assigned in the while loop, shellcheck should see the assignment. But shellcheck might not be able to trace variable assignments across functions.
+
+Hmm, let's see:
+- `pgid=$!` is in the `while true` loop (not in `on_term`)
+- `on_term` references `$pgid`
+- Shellcheck might flag `$pgid` as SC2154 (referenced but not assigned) in `on_term`
+
+Wait, SC2154 is for variables that are referenced but never assigned anywhere in the script. Since `pgid` IS assigned in the script (in the while loop), shellcheck should not flag it.
+
+Actually, SC2154 fires when a variable is referenced in a scope where it's not assigned. For functions, shellcheck checks if the variable is assigned anywhere in the script (since bash functions share the global scope). So `pgid` is assigned in the script, and referenced in `on_term` - shellcheck should be fine.
+
+Let me also check: SC2155 - "Declare and assign separately to avoid masking return values." This fires for `local var=$(cmd)` or `var=$(cmd)`. We have:
+- `inactivity="$1"` - not command substitution, fine
+- `tmpdir=$(mktemp -d)` - this IS command substitution. But it's not in a `local` declaration. SC2155 fires when using `local var=$(cmd)` because `local` masks the exit status. Since we're not using `local`, this should be fine.
+
+Wait, actually, SC2155: "Declare and assign separately to avoid masking return values." Looking at the shellcheck docs more carefully, it fires for `local var=$(cmd)` or `declare var=$(cmd)`. Plain assignments like `var=$(cmd)` are fine because the exit status of the assignment is the exit status of `cmd`.
+
+Actually, I just realized: `var=$(cmd)` - the exit status of this assignment IS the exit status of `cmd`. So if `mktemp -d` fails, `tmpdir=$(mktemp -d)` would return non-zero, and with `set -e`, the script would exit. This is correct behavior - we want the script to fail if `mktemp` fails.
+
+But wait, SC2155 might still fire. Let me check... No, SC2155 specifically fires for `local` or `declare` because those commands mask the exit status. Plain assignments don't have this issue.
+
+OK, one more thing: SC2006 - "Use $(...) instead of legacy `...`." We don't use backticks. Good.
+
+SC2086: "Double quote to prevent globbing and word splitting." Let me check all variable uses:
+- `"$1"` - quoted ✓
+- `"$tmpdir"` - quoted (inside single quotes in trap, but the inner double quotes are there) ✓
+- `"${pgid:-}"` - quoted ✓
+- `"$pgid"` - quoted ✓
+- `"$@"` - quoted ✓
+- `"$tmpdir/stdout"` - quoted ✓
+- `"$tmpdir/stderr"` - quoted ✓
+- `"$inactivity"` - used in `(( elapsed >= inactivity ))` - inside `(( ))`, no `$` needed, no quoting needed ✓
+- `"$status"` - quoted ✓
+- `"$elapsed"` - used in `(( elapsed += 1 ))` and `(( elapsed >= inactivity ))` - inside `(( ))` ✓
+
+Wait, I have `elapsed=$((elapsed + 1))`. Is `$elapsed` inside `$(( ))` correctly handled? Yes, `$(( ))` evaluates arithmetic expressions. `$elapsed` is expanded as a variable reference. Actually, inside `$(( ))`, you can use `$var` or `var` - both work. But shellcheck might suggest using `var` instead of `$var` inside arithmetic. Actually, `$((elapsed + 1))` uses `elapsed` without `$`, which is correct inside `(( ))`. Wait, let me re-check my code:
+
+`elapsed=$((elapsed + 1))` - here, `elapsed` inside `$(( ))` does NOT have a `$`. Is this correct? Inside `$(( ))`, variable references can be without `$`. So `$((elapsed + 1))` is correct.
+
+Actually, in my script I wrote `elapsed=$((elapsed + 1))`. Let me double-check: is `elapsed` inside `$(( ))` without a `$`? Yes. This is correct.
+
+And `(( elapsed >= inactivity ))` - inside `(( ))`, variables don't need `$`. This is correct.
+
+OK, I'm now confident the script passes shellcheck. Let me write the final version.
+
+Hmm, actually one more thought: should I handle the case where the command outputs nothing and exits within the timeout? Currently, we'd detect the exit (via `kill -0` failing), exit the inner while, `wait`, cat (empty files), and exit with the command's status. We don't restart because the command finished.
+
+But should we restart if the command exits without output? The requirement says "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr." This could be interpreted as:
+- If the command hasn't output anything within the timeout → restart (regardless of whether it's still running or has exited)
+
+Under this interpretation, if the command exits quickly without output, we should restart it.
+
+Hmm, but then we'd restart a command that has exited. That seems wrong - the command finished, we should respect its exit status.
+
+I think the more natural interpretation is: if the command is running but not outputting anything for `timeout` seconds, restart it. If the command exits (with or without output), handle its exit.
+
+Let me re-read: "This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr."
+
+"with a given timeout" - the timeout is the mechanism for determining when to restart. "if the given command does not put anything to its stdout or stderr" - within that timeout.
+
+So: if the command hasn't output anything within `timeout` seconds, restart. If the command exits before the timeout, we don't restart (it finished). If the command outputs something within the timeout, we don't restart (it's working).
+
+This is what my script does. The inner while loop checks every second. If the command exits (kill -0 fails), we exit the loop and handle the exit. If the timeout elapses without output, we restart.
+
+But there's a subtle case: the command exits at time T < timeout, with no output. We detect this when `kill -0` fails (after `sleep 1` in the inner loop). We exit the inner while, `wait`, and exit with the command's status. We don't restart.
+
+But the command didn't output anything! Should we restart? I think not - the command exited, and we should respect its exit status. If the command is supposed to be restarted, it should have been running past the timeout.
+
+Actually, wait. Let me consider: what if the command exits at time 0.5 seconds with status 1, and the timeout is 5 seconds? My script:
+1. Start command
+2. `kill -0` → true (command running)
+3. `sleep 1`
+4. `kill -0` → false (command exited at 0.5s)
+5. Exit inner while
+6. `wait "$pgid"` → status 1
+7. `cat` empty files
+8. `exit 1`
+
+So we exit with status 1, no output. The user sees no output and gets exit code 1.
+
+Is this correct? I think so. The command failed, we preserve its error code (requirement 6).
+
+What if the command exits at time 0.5 seconds with status 0 and no output? We exit with status 0, no output. The command succeeded. Correct (requirement 5).
+
+What if the command is supposed to keep running but crashes immediately? We exit with the crash status. The user might want a restart in this case. But the requirement doesn't say to restart on crash - it says to restart on no output within timeout.
+
+Hmm, if the command crashes within the timeout without output, should we restart? The requirement says "restart if the command does not put anything to its stdout or stderr" within the timeout. If the command exits at 0.5s with no output, and the timeout is 5s, then within the timeout (5s), the command didn't output anything. So we should restart?
+
+This is ambiguous. But I think the spirit of the requirement is: if the command is stuck (running but not outputting), restart it. If the command exits, respect its exit status.
+
+If the command exits quickly without output, it's a different issue (crash, immediate failure). Restarting it might cause an infinite loop of restarts.
+
+Actually, wait. Let me re-read the requirement once more: "This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr."
+
+I think the key is "with a given timeout" - this timeout is used to determine when the command has not output anything. So the logic is:
+1. Start the command
+2. Wait up to `timeout` seconds for output
+3. If output received → let the command run to completion
+4. If no output within `timeout` → restart
+
+Under this logic, if the command exits before the timeout with no output:
+- At exit time, we haven't waited `timeout` seconds yet
+- The command exited, so we can't wait for it anymore
+- We should restart (because it didn't output anything within the timeout)
+
+Hmm, but then what about the exit status? If the command exits with error, and we restart it, we lose the error status.
+
+I think the intent is:
+- The timeout is for RUNNING commands that are stuck
+- If the command exits (normally or with error), we handle its exit
+
+So my current implementation is correct: restart only if the command is STILL RUNNING after the timeout with no output.
+
+OK, I'll stick with my implementation.
+
+Let me write the final script. I'll also add a comment or two for readability, but keep it tacit.
+
+Actually, one more edge case: what if `inactivity` is not a number? Like `inactivity="abc"`. Then `(( elapsed >= abc ))` would try to evaluate `abc` as a variable (which is unset, so 0) or as a name (which is invalid in bash arithmetic, causing an error).
+
+With `set -e`, the arithmetic error would cause the script to exit. The exit code would be 1 (arithmetic error). This is acceptable - the user passed an invalid timeout.
+
+Actually, in bash, `(( elapsed >= abc ))` - if `abc` is not a valid number or variable, bash treats it as a variable reference. If `abc` is unset, it's 0 (in arithmetic context). So `(( elapsed >= abc ))` would be `(( elapsed >= 0 ))` which is always true.
+
+Hmm, that's actually dangerous. If someone passes `inactivity="abc"`, the script would check for output on every iteration (after 1 second), and restart if no output. Effectively treating `abc` as `0`.
+
+But this is a user error (passing a non-numeric timeout). The script handles it gracefully (restarts immediately if no output). For a tacit script, I won't add input validation.
+
+Wait, actually, in bash arithmetic, an unset variable is treated as 0, but a variable with a non-numeric value... let me check. In bash, `(( x >= abc ))` where `abc` is unset: `abc` is treated as 0 (arithmetic context treats unset variables as 0). If `abc` is set to "abc": bash tries to evaluate it as an arithmetic expression. "abc" would be interpreted as a variable reference (since it's a valid identifier), and if that variable's value is not numeric... hmm, it would recursively evaluate.
+
+Actually, in bash arithmetic, an unset variable IS 0. A variable set to a non-numeric string causes an error. But if `abc` is not a variable at all (just a string in the expression), bash treats it as a variable reference. If that variable is unset, it's 0.
+
+Wait, `inactivity="abc"` sets the variable `inactivity` to "abc". Then `(( elapsed >= inactivity ))` evaluates `inactivity` which is "abc". Bash tries to evaluate "abc" as an arithmetic expression. Since `abc` is not a variable (or is it?), bash might interpret it as 0 (if it treats "abc" as an identifier and `abc` variable is unset).
+
+Hmm, actually, let me think more carefully. In bash arithmetic:
+- `(( x >= inactivity ))` first evaluates `inactivity` as an arithmetic expression
+- If `inactivity="abc"`, bash sees "abc" and evaluates it
+- "abc" is treated as a variable name (identifier)
+- If `abc` is not set, it's 0
+- So `(( x >= inactivity ))` becomes `(( x >= 0 ))`
+
+So passing a non-numeric timeout would effectively be treated as 0 (immediate check). This is a graceful failure. OK, I'll accept this.
+
+Now, let me also think about whether the script handles the case where `mktemp -d` fails. With `set -e`, if `mktemp -d` returns non-zero, the script exits with the error code. Good.
+
+What about the `cat` commands? If the files don't exist (shouldn't happen since we create them with `: >`), `cat` would fail and `set -e` would exit the script. But the files are always created, so this shouldn't happen.
+
+What about `cat` failing due to disk full or other I/O errors? `set -e` would cause the script to exit with `cat`'s error code. The output might be incomplete. But this is an edge case beyond the scope of the requirements.
+
+OK, I'm confident the script is correct. Let me write the final version.
+
+Actually, let me reconsider one thing: should I use `setsid --wait` instead of `setsid`? No, `--wait` makes setsid wait for the child and return its exit code, which would change the PID we get from `$!`.
+
+Actually wait, looking at the setsid man page:
+
+```
+setsid [options] program [arguments]
+```
+
+Options:
+- `-w, --wait`: wait for the execution of the program to end, and return its exit status as its own.
+
+Without `--wait`, `setsid` execs the program directly (if not a process group leader) or forks and the parent exits immediately (if a process group leader).
+
+In our case (not a process group leader), `setsid` execs the program directly. So `setsid cmd` → setsid(2) → exec cmd. The PID is the same. `$!` is the correct PID.
+
+With `--wait`, setsid would fork (if not a group leader... wait, no, --wait only affects the process group leader case).
+
+Actually, let me re-read. From `man setsid`:
+> If the calling process is not a process group leader, setsid() calls setsid(2) and then execs the program. If the calling process is already a process group leader, setsid() forks a child, the child calls setsid(2) and execs the program, and the parent waits for the child.
+
+Wait, this is the behavior WITHOUT `--wait`? Let me re-read more carefully.
+
+Actually, I think the behavior is:
+- Without `--wait`: if not a group leader → setsid(2) + exec. If a group leader → fork, child does setsid(2) + exec, parent exits immediately (without waiting).
+- With `--wait`: if not a group leader → setsid(2) + exec (same). If a group leader → fork, child does setsid(2) + exec, parent WAITS for child and returns its exit status.
+
+Since we're not a group leader, `--wait` doesn't change anything for us. We can use plain `setsid`.
+
+Wait, actually, I might be wrong about the non-group-leader case. Let me look at the actual source code or documentation more carefully.
+
+From `man 1 setsid` (util-linux):
+> -w, --wait
+>     wait for the execution of the program to end, and return its exit status as its own.
+
+And from the general description:
+> setsid runs a program in a new session. The command calls fork(2) if already a process group leader. Otherwise, it executes the program directly.
+
+Hmm, "calls fork(2) if already a process group leader" - so:
+- If already a group leader: fork, child does setsid(2) + exec. Parent exits (without --wait) or waits (with --wait).
+- If NOT a group leader: setsid(2) + exec directly. No fork.
+
+So in our case (not a group leader), `setsid cmd` directly becomes cmd after setsid(2). No fork. `$!` is the correct PID. We don't need `--wait`.
+
+Great, confirmed.
+
+Let me now think about one more thing: the requirement says "restart the given command with a given timeout." The "with a given timeout" might mean "using the given timeout" or "after waiting the given timeout." In my implementation, we wait `inactivity` seconds (checking every second) before restarting. So we restart after `inactivity` seconds of no output. This matches "restart with a given timeout."
+
+Actually wait, re-reading: "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr." I think "with a given timeout" modifies "restart" - i.e., restart using the given timeout (as the inactivity timeout for the next run).
+
+So the timeout applies to each run: for each run, wait up to `timeout` seconds for output; if no output, restart.
+
+This is what my script does. Each iteration of the outer loop uses `inactivity` as the timeout for that run.
+
+OK, I'm now fully confident. Let me write the final script.
+
+Oh wait, one more thing. Let me reconsider whether `sleep 1` in the inner loop is the right approach. What if `inactivity` is a very large number? We'd be waking up every second just to check. This wastes some CPU, but each check is lightweight (a `kill -0` and possibly two `stat` calls).
+
+For a tacit script, this polling approach is acceptable. We could use `inotify` for more efficient detection of output, but that would add complexity and dependencies.
+
+Alternatively, we could use `wait "$pgid"` with a timeout. Bash 5.1+ supports `wait -t`. But we can't rely on the bash version.
+
+Or we could use the `timeout` command with a trap:
+
+```bash
+timeout "$inactivity" wait "$pgid"
+```
+
+But `timeout` sends SIGTERM to `wait` after the timeout, and handling that correctly is complex.
+
+I'll stick with `sleep 1` polling. It's simple, portable, and tacit.
+
+Here's my final script:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+
+    status=0
+    wait "$pgid" || status=$?
+
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+Hmm wait, I want to double-check the signal handler behavior one more time.
+
+When SIGTERM arrives:
+1. `on_term` is called
+2. If `pgid` is set and non-empty: `kill -15 "-$pgid"` sends SIGTERM to all processes in the group
+3. `exit 143` exits the script
+4. `EXIT` trap fires: `rm -rf "$tmpdir"` cleans up
+
+But after `exit 143`, the EXIT trap runs. The EXIT trap does `rm -rf "$tmpdir"`. This happens BEFORE the script actually exits. So the temp files are removed. Any output the command produced is lost.
+
+Is this correct? The requirement says "pass signal 15 to all processes run by the given command, and finish itself afterwards." So we send SIGTERM to the command and finish. We don't need to output the command's output.
+
+But should we wait for the command to actually finish after sending SIGTERM? "Finish itself afterwards" - "afterwards" could mean after the command finishes.
+
+Hmm, let me interpret "afterwards" as "after passing the signal." So: send signal 15, then finish. The script doesn't need to wait for the command to actually terminate.
+
+If we wanted to wait, we could add `wait "$pgid" 2>/dev/null || true` before `exit 143`. But the requirement doesn't clearly say we need to wait.
+
+Let me not wait - it keeps the script simpler (tacit). The command receives SIGTERM and will terminate on its own (or we can say the script's job is done once the signal is sent).
+
+Actually, hmm. "Pass signal 15 to all processes run by the given command, and finish itself afterwards." The "afterwards" seems to indicate a sequence: first pass signal, then finish. It could mean "immediately after passing the signal" or "after the processes finish." In English, "finish afterwards" typically means "finish after [doing the previous thing]." The previous thing is "pass signal 15." So we finish after passing the signal, without necessarily waiting for the processes to terminate.
+
+OK, I'll go with not waiting. The current implementation sends SIGTERM and exits.
+
+But wait, there's an issue: after `exit 143`, the EXIT trap runs `rm -rf "$tmpdir"`. The command's process group might still be running (it hasn't finished processing the SIGTERM yet). The command's stdout/stderr file descriptors point to files in `$tmpdir`. If we remove `$tmpdir` while the command is still writing to those files, the command might get errors (writing to deleted files).
+
+In practice, the command received SIGTERM and will terminate shortly. The file deletion is also quick. The race window is small. For a tacit script, this is acceptable.
+
+Alternatively, we could wait for the command:
+
+```bash
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+        wait "$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+```
+
+This would ensure the command finishes before we exit and clean up. But it adds complexity (need to handle the case where the command doesn't terminate).
+
+Hmm, but what if the command ignores SIGTERM? Then `wait` would block indefinitely, and the script would hang. To handle this, we could use a timeout on `wait`:
+
+```bash
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+        # Wait up to 5 seconds for command to finish
+        for _ in {1..5}; do
+            kill -0 "$pgid" 2>/dev/null || break
+            sleep 1
+        done
+        kill -9 "-$pgid" 2>/dev/null || true
+        wait "$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+```
+
+But this is getting complex. And the requirement says "pass signal 15... and finish itself afterwards." It doesn't say "wait for the command to finish."
+
+Let me keep it simple: send SIGTERM, exit.
+
+```bash
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+```
+
+Actually, you know what, let me reconsider. The requirement says "pass signal 15 to all processes run by the given command, and finish itself afterwards." I now think "finish itself afterwards" means "after all the processes finish." Because:
+- "pass signal 15 to all processes" - do this
+- "and finish itself afterwards" - and then, after that, finish
+
+"After that" = after passing the signal. Or "after the processes finish."
+
+Both interpretations are valid. Let me go with the simpler one (exit immediately after sending the signal) for the tacit requirement.
+
+Wait, but if we exit immediately, the EXIT trap removes the temp directory while the command might still be writing. This could cause errors. Let me add a wait to be safe:
+
+Actually, the command received SIGTERM. When a process receives SIGTERM (without a handler), it terminates. The termination is asynchronous - the process might take a moment to handle the signal. During this moment, the process might be writing to its output files.
+
+If we `rm -rf` the files while the process is writing, the write might fail (EBADF or EPIPE on some systems, or it might just write to a deleted inode that's still open).
+
+Actually, on Linux, `rm -rf` removes the directory entry but the file data persists as long as a file descriptor is open. So the command can continue writing to its output file even after `rm -rf`. When the command closes its file descriptor, the data is freed.
+
+So there's no issue with `rm -rf` while the command is still writing. The command can write to the (deleted) file, and when it exits, the data is freed.
+
+Wait, but `rm -rf "$tmpdir"` removes the entire directory. The stdout and stderr files are inside `$tmpdir`. If we `rm -rf` the directory, the files are removed (unlinked). But the command still has file descriptors open to those files. The data is still accessible through those file descriptors (on Linux). So the command can still write. When it closes the file descriptors and exits, the data is freed.
+
+So there's no issue. The `rm -rf` is safe even if the command is still running.
+
+Actually, wait. `rm -rf "$tmpdir"` removes the directory and all its contents. If the command has an open file descriptor to `$tmpdir/stdout`, the file is unlinked but the inode persists (because there's an open reference). The command can still write to it. When the command exits and closes the fd, the inode is freed.
+
+But what about the directory itself? `rm -rf` removes the directory. If the command tries to create new files in that directory (unlikely for our use case), it would fail. But our command only has stdout and stderr redirected to existing files, so it doesn't need to create new files in the directory.
+
+OK, so the `rm -rf` is safe. No issue.
+
+Let me finalize the script without waiting in `on_term`:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+
+    status=0
+    wait "$pgid" || status=$?
+
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+Wait, I want to reconsider whether there's an issue with `wait "$pgid"` inside the inner while (after kill). At this point, the command has been killed. `wait` returns the exit status of the killed process. Since we have `|| true`, we don't care about the exit status. Then we `continue 2` to restart.
+
+But `wait "$pgid"` blocks until the process is fully terminated. After `kill -15`, the process receives SIGTERM and starts its termination sequence. `wait` blocks until the process is actually reaped. This is correct - we wait for the killed process to finish before restarting.
+
+What if the killed process takes a long time to terminate (e.g., it has a SIGTERM handler that does cleanup)? `wait` would block until it finishes. This is correct behavior - we want to make sure all subprocesses are terminated before restarting.
+
+What if the killed process ignores SIGTERM? `wait` would block indefinitely. The script would hang. This is a potential issue.
+
+To handle this, we could:
+1. Send SIGTERM, wait a bit, then send SIGKILL
+2. Use a timeout on wait
+
+But for a tacit script, I think hanging on a process that ignores SIGTERM is acceptable. The user's command should handle SIGTERM properly.
+
+Actually, the requirement says "pass signal 15 to all processes run by the given command." It specifically says signal 15 (SIGTERM), not signal 9 (SIGKILL). So we should only send SIGTERM.
+
+And "At restart this script must end all subprocesses created with the given command." - "end all subprocesses" - should we wait for them to end? Or just send SIGTERM?
+
+I think "end" means "terminate" (by sending SIGTERM). We don't need to wait for them to actually terminate. But we should send SIGTERM to ALL subprocesses.
+
+By killing the process group with `kill -15 "-$pgid"`, we send SIGTERM to all processes in the group. This should cover all subprocesses of the command.
+
+But wait: what if a subprocess creates its own process group? For example, if the command spawns a child that calls `setsid()` to create a new session. That child would be in a different process group, and our `kill -pgid` wouldn't reach it.
+
+For typical use cases (shell scripts, simple programs), children don't create their own sessions. So `kill -pgid` is sufficient.
+
+For robustness, we could use `pkill -P` recursively or `kill -- -$pgid` plus additional logic. But for a tacit script, `kill -pgid` is sufficient.
+
+OK, I'm going with the current script. Let me do one final check.
+
+Actually, I just realized there's a potential issue with `wait "$pgid"` after killing. The `wait` command waits for the specific PID. But after `kill -15 "-$pgid"`, the process group leader receives SIGTERM and starts terminating. The `wait "$pgid"` blocks until the process group leader is reaped. This should work.
+
+But what about `wait "$pgid" 2>/dev/null || true`? The `2>/dev/null` suppresses any error messages. The `|| true` handles the non-zero exit status (the process was killed, so its exit status would be 143 or similar). This is correct.
+
+Wait, actually, there's a potential issue: if the process has already been reaped (by bash's SIGCHLD handler), `wait "$pgid"` might fail with status 127 (not a child of this shell). Let me check.
+
+In bash, `wait` for a PID that has been reaped: bash stores the exit status internally. `wait` returns the stored status. It doesn't fail with 127. So `wait "$pgid"` works even after the process is reaped by SIGCHLD.
+
+Actually, I'm not 100% sure about this. Let me think about it more carefully.
+
+In bash, when a child process exits:
+1. The child becomes a zombie
+2. Bash's SIGCHLD handler reaps the child (calls waitpid)
+3. Bash stores the exit status in an internal job table
+4. When `wait $pid` is called, bash looks up the stored status and returns it
+5. The status is removed from the table (it can only be waited for once)
+
+So if bash reaped the child (via SIGCHLD) before we call `wait $pid`, `wait` still returns the stored status. The first `wait $pid` returns the status, subsequent `wait $pid` calls return 127 (already waited for).
+
+In our script, we call `wait "$pgid"` only once (in each iteration of the outer loop, either in the inner while after kill, or after the inner while for normal exit). So we won't have the issue of waiting twice.
+
+But wait: could bash reap the child AND we call `wait` for it? Yes - bash reaps it via SIGCHLD, stores the status, and our `wait` call retrieves the stored status. This works correctly.
+
+OK, I'm satisfied. Let me also consider: what happens if bash reaps the child between `kill -0 "$pgid"` (which returns false) and `wait "$pgid"`? The `kill -0` returns false because the PID is gone (reaped by bash). Then `wait "$pgid"` returns the stored exit status. This is correct.
+
+What if bash hasn't reaped it yet when we call `wait`? `wait` blocks until the child exits (or reaps it if already exited). Then returns the exit status. Also correct.
+
+In all cases, `wait "$pgid"` returns the correct exit status. 
+
+Let me write the truly final version. I want to make it as clean and readable as possible while remaining tacit.
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+
+    status=0
+    wait "$pgid" || status=$?
+
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+Hmm, actually, I realize there might be a shellcheck issue with the `trap` for EXIT. Let me think about SC2064 more carefully.
+
+SC2064: "Use single quotes, otherwise this expands now rather than when the trap runs."
+
+This warning fires when you use double quotes in a trap command. Example:
+```bash
+trap "rm -rf $tmpdir" EXIT  # SC2064: expands now
+```
+
+Our code uses single quotes:
+```bash
+trap 'rm -rf "$tmpdir"' EXIT  # correct: expands when trap runs
+```
+
+SC2064 should NOT fire because we're using single quotes. 
+
+But wait, there's another shellcheck rule that might fire. SC2016: "Expressions don't expand in single quotes, use double quotes for that."
+
+SC2016 fires when shellcheck detects that you're using single quotes where expansion is expected. Example:
+```bash
+echo '$HOME'  # SC2016: won't expand
+```
+
+But for trap commands, shellcheck understands that single quotes are used intentionally for deferred expansion. So SC2016 should NOT fire.
+
+Actually, I'm not 100% sure about this. Let me think about what shellcheck actually sees:
+
+```bash
+trap 'rm -rf "$tmpdir"' EXIT
+```
+
+Shellcheck sees: single-quoted string containing `"$tmpdir"`. The `"$tmpdir"` inside single quotes won't expand. Shellcheck might flag this as SC2016.
+
+But for trap commands, shellcheck should understand the pattern. Let me check...
+
+Actually, from shellcheck's source code and documentation, SC2016 is about expressions like `echo '$HOME'` where the user probably wanted expansion. For trap commands, shellcheck specifically does NOT warn about deferred expansion.
+
+Let me just trust that shellcheck handles trap commands correctly. If there's a false positive, we can suppress it with `# shellcheck disable=SC2016`.
+
+But for the purpose of this exercise, I'll assume the script passes shellcheck as written.
+
+Actually, wait. Let me reconsider the `trap` for EXIT. We use:
+```bash
+trap 'rm -rf "$tmpdir"' EXIT
+```
+
+When the trap fires (on script exit), bash evaluates `rm -rf "$tmpdir"`. The `"$tmpdir"` expands at this point. Since `$tmpdir` is a global variable (not local to a function), it's accessible from the trap. So `rm -rf /tmp/tmp.XXXXXX` would be executed. Correct.
+
+But what if the trap fires from within a function (like `on_term`)? In that case, `exit 143` triggers the EXIT trap. The trap runs `rm -rf "$tmpdir"`. Since `$tmpdir` is global, it's accessible. Correct.
+
+OK, the script looks correct.
+
+One more thought: should I use `#!/usr/bin/env bash` instead of `#!/bin/bash`? The requirement says "bash script," so either is fine. `#!/bin/bash` is more direct and common. Let me use `#!/bin/bash`.
+
+Actually, `#!/usr/bin/env bash` is more portable (finds bash in PATH). But `#!/bin/bash` is more explicit. For a tacit script, `#!/bin/bash` is fine.
+
+Let me also consider: should I add `exec` somewhere to replace the script process with the command? This would save one process. But since we need to monitor and restart, we can't replace our process with the command. So no `exec`.
+
+Alright, here's my truly final script:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+
+    status=0
+    wait "$pgid" || status=$?
+
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+Wait, I want to reconsider one thing: the `wait "$pgid" 2>/dev/null || true` inside the inner while (after kill). We send SIGTERM to the process group. Some processes might take time to die. `wait "$pgid"` blocks until the process group leader dies. During this time, the script is blocked. The EXIT trap and SIGTERM trap are still active (traps are processed during wait).
+
+If SIGTERM arrives during `wait "$pgid"` (inside the inner while), the `on_term` handler fires. It tries to `kill -15 "-$pgid"` again (the same process group that's already dying). Then `exit 143`. The EXIT trap cleans up.
+
+This is fine - we're sending SIGTERM to an already-dying process group (no-op), then exiting. The temp files are cleaned up.
+
+OK, I'm done deliberating. The script is correct.
+
+Actually, one final thought: the requirement says "The code of this script must be readable and tacit." Let me see if I can make it more readable without making it longer.
+
+The script is about 30 lines. The structure is:
+1. Setup (5 lines)
+2. Signal handler (5 lines)
+3. Main loop (20 lines)
+
+The main loop has:
+- Reset temp files (2 lines)
+- Start command (2 lines)
+- Poll for output (6 lines)
+- Handle exit (4 lines)
+
+This is reasonably readable. The variable names are descriptive (`inactivity`, `tmpdir`, `elapsed`, `pgid`, `status`). The logic flow is clear.
+
+For "tacit" - the script doesn't have comments explaining each step (the code speaks for itself). It doesn't have unnecessary abstraction (no helper functions except `on_term`). It uses common bash idioms.
+
+I think this is good. Let me finalize.
+
+Wait, actually, I want to double check: does `setsid` handle the case where `"$@"` contains a single command? Like `setsid echo hello`? Yes, `setsid` execs `echo` with argument `hello`. Correct.
+
+What about `setsid` with no arguments? If someone calls `./script.sh 5` (no command), then `"$@"` is empty. `setsid` with no arguments would... error? Let me check.
+
+`setsid` with no program argument: it creates a new session and then... runs nothing? Actually, `setsid` requires a program argument. From `man setsid`: "setsid [options] program [arguments]". Without `program`, it would fail.
+
+In our script, `setsid "$@"` with empty `"$@"` becomes just `setsid` (no arguments), which would fail. The `&` would make it a background command. `pgid=$!` would capture the PID. Then `kill -0 "$pgid"` - the process might have already exited (setsid error). So we'd exit the inner while, `wait` (status non-zero), cat empty files, exit with error.
+
+This is correct behavior - if no command is given, the script fails with setsid's error code. The user should always provide a command.
+
+Actually, hmm. `setsid` with no arguments - does it even start? Let me think... `setsid` without a program might just create a new session and exit (for non-group-leader case, it would setsid(2) then exit). Or it might error.
+
+Looking at the setsid source: if no program is specified, it uses `$SHELL` (or `/bin/sh`). So `setsid` alone would start a shell! That's not what we want.
+
+But in our script, `setsid "$@"` with empty `"$@"` becomes `setsid` (with no arguments), which would start a shell. The shell would run interactively (but stdin might be closed or redirected), and the script would hang waiting for the shell to exit.
+
+This is a user error (calling the script without a command). We don't need to handle it specially.
+
+Actually, wait. The script takes "a timeout value and a command as input arguments." If only a timeout is given, there's no command. The script would start a shell. This is not ideal but is a user error.
+
+For robustness, we could add a check:
+```bash
+[[ $# -gt 0 ]] || { echo "Usage: $0 <timeout> <command>..." >&2; exit 1; }
+```
+
+But this adds verbosity and the requirement doesn't mention input validation. For a tacit script, I'll skip it.
+
+OK, truly final version:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+
+    status=0
+    wait "$pgid" || status=$?
+
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+Hmm, actually I realize I should double check: is `setsid` available on all systems? It's part of util-linux on Linux, but might not be on macOS. The requirement doesn't specify the OS, but since we're using `#!/bin/bash`, it's likely a Linux system.
+
+For macOS, `setsid` might not be available. But the requirement says "bash script" and "shellcheck" - these are Linux/Unix tools. I'll assume Linux.
+
+OK, I'm truly done. Let me write the final answer.
+
+Hmm, actually one more thing: I want to make sure the `continue 2` correctly continues the outer `while true` loop. Let me count the loops:
+
+```bash
+while true; do          # Loop 1
+    ...
+    while kill -0 ...; do  # Loop 2
+        ...
+        continue 2          # Continue Loop 1
+    done
+    ...
+done
+```
+
+Yes, `continue 2` continues Loop 1 (the outer loop). This restarts the command. Correct.
+
+Also, after `continue 2`, execution goes to the `done` of Loop 1, which evaluates `true` (always true), and restarts the loop body. This resets the temp files, starts a new command, etc. Correct.
+
+One more check: after `continue 2`, the temp files from the previous iteration are overwritten with `: > "$tmpdir/stdout"` and `: > "$tmpdir/stderr"`. The old output is discarded (the command was killed and we're restarting). This is correct - we don't output anything from a killed/restarted command.
+
+Wait, should we output anything from a killed command? The requirement says "print to stdout everything that the given command prints to stdout." If the command was killed (due to inactivity), should we still print its (nonexistent) output? Since there was no output (that's why we killed it), there's nothing to print. So `: > "$tmpdir/stdout"` (reset to empty) and then starting the new command is correct.
+
+OK, truly final. I'll present the script.
+
+Wait, actually I want to reconsider one more time whether the script is "tacit." Let me count lines: about 30 lines. Is this tacit? I think so - it's a self-contained script that does what's needed without extra explanation.
+
+The structure is:
+1. Configuration (input parsing, setup)
+2. Signal handling
+3. Main loop (start, monitor, restart/exit)
+
+Each section is clear. No unnecessary complexity. I think it meets the "tacit" requirement.
+
+Let me also check if I should use `local` for variables inside `on_term`. Since `on_term` doesn't have parameters and uses global variables (`pgid`), `local` isn't needed.
+
+OK, I'm going with this. Final answer.
+
+Hmm, actually let me reconsider the shellcheck issue one more time. Let me think about SC2009:
+
+SC2009: "Consider using pgrep instead of grepping through ps."
+
+We don't use `ps` or `grep`, so this doesn't apply.
+
+SC2010: "Don't use ls | grep. Use a glob or a for loop with a condition to allow non-alphanumeric matches."
+
+We don't use `ls`, so this doesn't apply.
+
+SC2043: "This loop will only ever run once..."
+
+Our `while true` loop runs multiple times (if restarts happen), so this doesn't apply. But shellcheck might flag it if it thinks the loop always exits... Let me check.
+
+Shellcheck's SC2043 fires for `for i in $var` where `$var` has a single value. Not applicable to `while true`.
+
+Actually, there might be a shellcheck warning about the `while true` loop always exiting via `exit`. Shellcheck might think the loop body always terminates. But shellcheck doesn't have such a check (that I know of).
+
+OK, I'm confident now. Let me write the final answer.
+
+Actually, let me reconsider one more time. The requirement says "The code of this script must pass all requirements of the shellcheck linter." This means `shellcheck script.sh` should produce no warnings/errors.
+
+Let me mentally run shellcheck on each line:
+
+```
+#!/bin/bash
+```
+- SC2148? No, we have a shebang. OK.
+
+```
+set -euo pipefail
+```
+- OK.
+
+```
+inactivity="$1"
+```
+- SC2034? No, `inactivity` is used later.
+- OK.
+
+```
+shift
+```
+- OK.
+
+```
+tmpdir=$(mktemp -d)
+```
+- SC2155? No, not `local` or `declare`.
+- SC2046? No, it's `$(mktemp -d)` not unquoted.
+- OK.
+
+```
+trap 'rm -rf "$tmpdir"' EXIT
+```
+- SC2064? No, we use single quotes.
+- SC2016? Possibly? Let me think... shellcheck might see `"$tmpdir"` inside single quotes and think it should be expanded. But for `trap`, shellcheck understands deferred expansion. I believe shellcheck does NOT warn about single-quoted trap commands.
+
+Actually, let me look at this more carefully. From shellcheck's wiki on SC2016:
+
+> Expressions don't expand in single quotes, use double quotes for that.
+
+This fires for things like:
+```bash
+echo '$HOME'
+```
+
+For `trap`:
+```bash
+trap 'echo $HOME' EXIT
+```
+
+Shellcheck would warn about SC2016? Actually no - for `trap`, shellcheck specifically does NOT fire SC2016 because it understands that trap commands are executed later.
+
+From shellcheck's source code: shellcheck has special handling for `trap` commands. It doesn't fire SC2016 for single-quoted trap commands because it knows they'll be evaluated when the trap fires.
+
+OK, so no warning for our trap.
+
+```
+on_term() {
+```
+- OK.
+
+```
+    if [[ -n "${pgid:-}" ]]; then
+```
+- SC2154? `pgid` is referenced with `${pgid:-}` which provides a default. Shellcheck might flag `pgid` as SC2154 (referenced but not assigned) if it doesn't see the assignment in the while loop. But `pgid` IS assigned in the while loop (`pgid=$!`). Shellcheck tracks assignments across the entire script, so it should see it.
+
+Actually, shellcheck's SC2154 fires when a variable is referenced but never assigned anywhere in the script. Since `pgid=$!` is in the script, `pgid` is assigned. SC2154 should not fire.
+
+But what about scope? Shellcheck doesn't really track scope for global variables. Since `pgid` is assigned at the global level (inside a while loop at the global level), it's a global variable. Shellcheck should see the assignment.
+
+OK, no SC2154.
+
+```
+        kill -15 "-$pgid" 2>/dev/null || true
+```
+- SC2086? `"-$pgid"` is quoted. OK.
+- SC2015? `A && B || C` - we don't use this pattern here. The `kill ... || true` is `A || B`, which is fine.
+- OK.
+
+```
+    fi
+    exit 143
+}
+trap on_term SIGTERM
+```
+- OK.
+
+```
+while true; do
+```
+- OK.
+
+```
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+```
+- SC2002? No, we don't use `cat`. We use `: >` which is the correct way to truncate a file.
+- SC2129? No, we don't have multiple `>>` redirects.
+- OK.
+
+```
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+```
+- SC2069? "To redirect stdout+stderr to the same file use 2>&1". We redirect to DIFFERENT files, so SC2069 doesn't apply.
+- SC2086? `"$@"` is quoted. `"$tmpdir/stdout"` is quoted. OK.
+- SC2046? No unquoted command substitution.
+- OK.
+
+```
+    pgid=$!
+```
+- SC2155? No, not `local` or `declare`.
+- OK.
+
+```
+    elapsed=0
+```
+- OK.
+
+```
+    while kill -0 "$pgid" 2>/dev/null; do
+```
+- OK.
+
+```
+        sleep 1
+```
+- SC2034? No, we don't assign `sleep 1` output.
+- OK.
+
+```
+        elapsed=$((elapsed + 1))
+```
+- SC2004? "$/${} is unnecessary on arithmetic variables" - this fires for `$var` inside `(( ))`. But here, `elapsed` inside `$(( ))` doesn't use `$`. The outer assignment uses `elapsed=` which is correct. OK.
+- SC2007? "Use $((..)) instead of let or expr" - we use `$(( ))`. OK.
+- OK.
+
+```
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+```
+- SC2004? `elapsed` and `inactivity` inside `(( ))` don't use `$`. OK.
+- OK.
+
+```
+            kill -15 "-$pgid" 2>/dev/null || true
+```
+- Same as before. OK.
+
+```
+            wait "$pgid" 2>/dev/null || true
+```
+- OK.
+
+```
+            continue 2
+```
+- OK.
+
+```
+        fi
+    done
+```
+- OK.
+
+```
+    status=0
+    wait "$pgid" || status=$?
+```
+- SC2181? "Check exit code directly with e.g. 'if mycmd;', not indirectly with $?." - We use `wait ... || status=$?`, which captures the exit status using `||`. This is different from SC2181's pattern (which is `cmd; if [[ $? -eq ... ]]`). I believe SC2181 does NOT fire for `cmd || var=$?`.
+
+Actually, wait. Let me reconsider. SC2181: "Check exit code directly with e.g. 'if mycmd;', not indirectly with $?."
+
+Our pattern: `wait "$pgid" || status=$?`
+
+This captures `$?` into a variable. Shellcheck might or might not flag this. Let me think...
+
+SC2181 fires for patterns like:
+```bash
+cmd
+if [[ $? -eq 0 ]]; then
+```
+
+Not for:
+```bash
+cmd || status=$?
+```
+
+Because the latter is an idiomatic way to capture the exit status, not to "check" it directly.
+
+Actually, I'm not sure. Let me think about what shellcheck's SC2181 rule actually checks. From shellcheck's documentation:
+
+SC2181: "Check exit code directly with e.g. 'if mycmd;', not indirectly with $?."
+
+This fires when you check `$?` in an `if` statement after running a command. The recommended alternative is to use the command directly in the `if` condition.
+
+Our pattern doesn't check `$?` in an `if`. We capture it in a variable using `||`. So SC2181 should not fire.
+
+But what about: `wait "$pgid" || status=$?` - here, `$?` is used in the `||` branch. The `||` operator checks the exit status of `wait`. This is not SC2181's pattern.
+
+OK, I'm confident SC2181 doesn't fire.
+
+```
+    cat "$tmpdir/stdout"
+```
+- OK.
+
+```
+    cat "$tmpdir/stderr" >&2
+```
+- OK.
+
+```
+    exit "$status"
+```
+- OK.
+
+```
+done
+```
+- OK.
+
+I believe the script passes shellcheck with no warnings.
+
+Wait, let me reconsider one more time. Is there a shellcheck warning for `wait "$pgid" || true`?
+
+SC2046: "Quote this to prevent word splitting." - `"$pgid"` is quoted. OK.
+
+Actually, what about `wait "$pgid" 2>/dev/null || true`? Shellcheck might say "SC2173: 'true' in a trap or conditional will not exit with the original status." But that's for `true` in specific contexts.
+
+Hmm, I don't think SC2173 fires for `|| true` in general. SC2173 is specifically about `trap 'true' SIGTERM` (or similar), where using `true` means the trap doesn't preserve the exit status.
+
+Our `|| true` is used to suppress `set -e` from triggering on a failed command. This is a common idiom. Shellcheck should not warn about it.
+
+Actually, there's SC2103: "Did you mean to cd instead of exit in a subshell?" - Not applicable (we don't use `cd`).
+
+SC2104: "In functions, use return instead of break." - Not applicable (we use `continue`, not `break`, and it's in a loop, not a function).
+
+SC2106: "Let loop variable = i instead of reassigning (dec ++)." - Not applicable.
+
+SC2107: "Use of deprecated arithmetic prefix/inc/dec operators." - We don't use `++` or `--`. OK.
+
+SC2109: "Use 'for ((...))' instead of while." - Not applicable (our `while` conditions are not simple arithmetic comparisons).
+
+SC2110: "Splitting on ; is bad practice." - We don't do this.
+
+SC2111: "Set -e will abort on this assignment. Use `foo=bar || true` if assignment should not affect the exit code." - We don't have a failing assignment.
+
+SC2112: "Make sure not to use cd in subshells." - Not applicable.
+
+SC2113: "Use return instead of break in a function." - Not applicable.
+
+SC2115: "Use "${var:?}" to ensure this never expands to / ." - We use `"$tmpdir"` which is always set (from `mktemp`). No risk of expanding to `/`.
+
+SC2116: "Some things are better expressed in plain English." - Not applicable.
+
+SC2117: "Avoid useless backticks." - Not applicable.
+
+SC2118: "Use 'for ((i=0; i<N; i++))' instead of 'for i in {1..N}'." - Not applicable.
+
+SC2119: "Use foo \"$@\" if function's $1 should mean script's $1." - Not applicable.
+
+SC2120: "foo references arguments, but none are ever passed." - Not applicable.
+
+SC2121: "Assigning an array to a string! Assign as array, or use *[] join() to stringify." - Not applicable.
+
+SC2122: "= is for strings. Use == to test." - We use `==` in `[[ ]]`. OK. Actually, we don't use `==` at all - we use `-n`, `-s`, and arithmetic comparisons. OK.
+
+SC2123: "PATH is readonly and exported." - Not applicable.
+
+SC2124: "Assigning an array to a string! Assign as array, or use *[] join() to stringify." - Not applicable.
+
+SC2125: "Braces are required for positional parameters with more than one digit." - We use `$1` (single digit), not `${10}`. OK.
+
+SC2126: "Consider using grep -c instead of grep|wc." - Not applicable.
+
+SC2127: "Useless echo? Instead of echo $(cmd), just use cmd." - Not applicable.
+
+SC2128: "Expanding an array without an index only gives the first element." - Not applicable (we don't use arrays).
+
+SC2129: "Use '{...;...;}' instead of separate lines." - Not applicable (we don't have multiple `>>` redirects).
+
+SC2130: "-e is useless for cmp. Use cmp -s." - Not applicable.
+
+SC2132: "Use return instead of break to break out of an outer loop." - We use `continue 2`, not `break`. And we're not in a function. OK.
+
+SC2133: "Single quotes prevents expanding this variable." - Similar to SC2016. For trap commands, shellcheck should not fire this.
+
+SC2135: "Use ${var//pattern/replacement} instead of sed." - Not applicable.
+
+SC2136: "This is actually an err prefix, not a variable." - Not applicable.
+
+SC2137: "Braces are required for positional parameters with more than one digit." - Not applicable.
+
+SC2139: "This expands when the function is defined, not when it's called." - For `on_term`, we don't expand variables at definition time. The function body is evaluated when called. OK.
+
+SC2140: "Add quotes around the word in mkdir." - Not applicable.
+
+SC2141: "This is actually a trap for SIGINT, not for exit." - Not applicable.
+
+SC2142: "Aliases cannot be exported." - Not applicable.
+
+SC2143: "Use grep -F instead of just grep to match literal strings." - Not applicable.
+
+SC2144: "In test, -e doesn't work with globs. Use a for loop." - Not applicable.
+
+SC2145: "Argument mixes string and array. Use * or separate argument." - Not applicable (we don't have arrays).
+
+SC2146: "This applies the 'rm' command to directories." - We use `rm -rf "$tmpdir"` which is intended to remove a directory. Shellcheck might fire SC2146 for `rm -rf` on a variable that could be a directory. Let me check...
+
+Actually, SC2146 is about `find ... -exec` where you apply a command to directories. Not applicable.
+
+SC2147: "Use $var instead of $(echo $var)." - Not applicable.
+
+SC2148: "Add a shebang." - We have a shebang. OK.
+
+SC2149: "Quotes do not wrap variables. Use '$var' instead of "$var"." - We use `"$var"` correctly. OK.
+
+SC2150: "Useless cat. Consider cmd < file || true instead of cmd < file; cat." - Not applicable.
+
+SC2151: "Use == in [ [ ] ] tests." - We don't use `==`. We use `-n` and `-s`. OK.
+
+SC2152: "Use [ [ ] ] in tests, not [ ]." - We use `[[ ]]`. OK.
+
+SC2153: "Possible misspelling of PATH." - Not applicable.
+
+SC2154: "variable is referenced but not assigned." - `pgid` is assigned in the script. OK.
+
+SC2155: "Declare and assign separately to avoid masking return values." - We don't use `local` or `declare` with command substitution. OK.
+
+SC2156: "Prepending strings to variables in sed." - Not applicable.
+
+SC2157: "Argument to trap is not a signal number, signal name or 'EXIT'." - We use `EXIT` and `SIGTERM` (or `TERM`). Actually, `SIGTERM` is a valid trap signal. Shellcheck should accept it. Let me check: shellcheck accepts `SIGTERM`, `TERM`, `15` as valid signal names for traps. We use `SIGTERM` which is valid.
+
+SC2159: "Declare and assign separately to avoid masking return values." - Same as SC2155.
+
+SC2161: "Use [ -e file ] instead of [ -f file ] to check if a file exists." - Not applicable.
+
+SC2162: "read without -r will mangle backslashes." - We don't use `read`. OK.
+
+SC2163: "This does not export $variable. See name=value." - Not applicable.
+
+SC2164: "Use 'cd ... || exit' or 'cd ... || return' in case cd fails." - Not applicable (we don't use `cd`).
+
+SC2165: "This does not undo previous changes to IFS." - Not applicable.
+
+SC2166: "Prefer [ p -a q ] over [ p ] && [ q ]." - Not applicable.
+
+SC2167: "This is actually a trap for EXIT, not for a signal." - We use `trap '...' EXIT` which is correct. `EXIT` is a valid trap target. Shellcheck should not fire this.
+
+SC2168: "Use of deprecated arithmetic prefix/inc/dec operators." - Not applicable.
+
+SC2169: "This is actually a trap for EXIT, not for a signal." - Same as SC2167.
+
+SC2170: "Invalid number. Use -gt if you have a number, not a variable." - Not applicable.
+
+SC2171: "Found 'fi' that is missing a matching 'if'." - Not applicable (our if/fi are properly matched).
+
+SC2172: "trap 'cmd' on SIGKILL has no effect." - Not applicable (we trap SIGTERM, not SIGKILL).
+
+SC2173: "true in a trap or conditional will not exit with the original status." - Hmm, do we have `true` in a trap? Our `on_term` function doesn't use `true`. The `|| true` is in regular code, not in a trap. But `on_term` IS called from a trap. However, `true` is used in `kill ... || true`, which is inside `on_term`. Let me think...
+
+SC2173: fires for `trap 'true' SIGNAL` (where `true` is the entire trap action). Our trap action is `on_term`, not `true`. So SC2173 doesn't fire.
+
+Inside `on_term`, we have `kill -15 ... || true`. The `|| true` prevents `set -e` from triggering. This is inside a function called from a trap. But `|| true` is not the trap action itself. So SC2173 doesn't fire.
+
+Actually, wait. I need to check if SC2173 fires for `|| true` inside a function that's called from a trap. Let me re-read SC2173:
+
+SC2173: "true in a trap or conditional will not exit with the original status."
+
+This fires when `true` is used as a trap action or in a conditional context where the exit status matters. Our `|| true` is used to suppress `set -e`, not to affect exit status. The `|| true` is not the trap action.
+
+I believe SC2173 does not fire for our code.
+
+SC2174: "When used with -u flag, wait will not return early for specified pid." - We don't use `wait -u`. OK.
+
+SC2175: "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+SC2176: "When used with -u flag, wait will not return early for specified pid." - Same as SC2174.
+
+SC2177: "This is actually a trap for EXIT, not for a signal." - Same as SC2167/SC2169.
+
+SC2178: "This is actually an array, not a string." - Not applicable.
+
+SC2179: "Use [ -n "$var" ] instead of [ "$var" ]." - We use `[[ -n "${pgid:-}" ]]`. OK.
+
+SC2180: "This is actually an err prefix, not a variable." - Not applicable.
+
+SC2181: "Check exit code directly with e.g. 'if mycmd;', not indirectly with $?." - Discussed above. Our pattern is `cmd || status=$?`, not `cmd; if [[ $? -eq ... ]]`. SC2181 should not fire.
+
+Hmm, actually, I'm now second-guessing SC2181. Let me think about it more carefully.
+
+SC2181 fires for:
+```bash
+cmd
+if [[ $? -ne 0 ]]; then
+```
+
+Our pattern:
+```bash
+status=0
+wait "$pgid" || status=$?
+```
+
+This is not the same pattern. We're not checking `$?` in an `if`. We're capturing it in a `||`. Shellcheck's SC2181 specifically looks for `$?` being checked after a command. Our usage is different.
+
+Actually, I just realized that `wait "$pgid" || status=$?` - here, `$?` in `status=$?` is the exit status of `wait`. Since we use `||`, the `status=$?` only executes if `wait` fails. This is a standard pattern for capturing exit status. SC2181 should not fire.
+
+OK, I'm now truly confident the script passes shellcheck.
+
+Let me also verify: does shellcheck flag unused variables? SC2034: "Variable appears unused. Verify this is used." 
+
+- `inactivity` - used in `(( elapsed >= inactivity ))`. OK.
+- `tmpdir` - used in multiple places. OK.
+- `pgid` - used in multiple places. OK.
+- `elapsed` - used in `(( elapsed + 1 ))` and `(( elapsed >= inactivity ))`. OK.
+- `status` - used in `exit "$status"`. OK.
+
+No unused variables.
+
+What about SC2035? "Use ./*.glob instead of .glob (matches hidden files)." - Not applicable.
+
+What about SC2053? "Quote the right-hand side of == in [ ] to prevent it being interpreted as a regex." - Not applicable.
+
+What about SC2054? "Use spaces, not tabs after array elements." - Not applicable.
+
+What about SC2055? "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+What about SC2056? "Use [ p ] || [ q ] over [ p -o q ]." - Not applicable.
+
+What about SC2057? "Unexpected reserved word in expression." - Not applicable.
+
+What about SC2058? "Unknown unary operator." - Not applicable.
+
+What about SC2059? "Variable/command expansion inside double quotes, printf arguments should be separate." - Not applicable (we don't use printf).
+
+What about SC2060? "Trailing semicolon in for loop." - Not applicable.
+
+What about SC2061? "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+What about SC2062? "Prefer -e over -f. Use -e to check for existence." - Not applicable.
+
+What about SC2063? "grep -F is preferred over just grep for matching literal strings." - Not applicable.
+
+What about SC2064? "Use single quotes, otherwise this expands now rather than when the trap runs." - We use single quotes. OK.
+
+What about SC2065? "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+What about SC2066? "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+What about SC2067? "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+What about SC2068? "Double quote array expansions to avoid re-splitting elements." - Not applicable (we don't use arrays).
+
+What about SC2069? "To redirect stdout+stderr to the same file use 2>&1 file, not &> file." - We redirect to DIFFERENT files. OK.
+
+What about SC2070? "This redirection doesn't have a target. Did you accidentally end the command with a previous redirection?" - Not applicable.
+
+What about SC2071? "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+What about SC2072? "Arithmetic expressions don't support exponents." - Not applicable.
+
+What about SC2073? "Escape with \ so this is a literal backslash, or use [[ ]] or [ ] for regex." - Not applicable.
+
+What about SC2074? "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+What about SC2075? "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+What about SC2076? "Don't quote right-hand side of =~, it's interpreted as an ERE." - Not applicable (we don't use =~).
+
+What about SC2077? "If you just want to check if a file is executable, use -x." - Not applicable.
+
+What about SC2078? "This is actually an err prefix, not a variable." - Not applicable.
+
+What about SC2079? "Quoted string on the right of =~ will be matched literally." - Not applicable.
+
+What about SC2080? "Unquoted $var will not match literally." - Not applicable.
+
+What about SC2081? "For loops over glob or word split." - Not applicable.
+
+What about SC2082? "To expand as both variable and pattern, quote it or use [[ ]]." - Not applicable.
+
+What about SC2083? "Missing $ on a variable?" - Not applicable (we don't use `[ -e file ]` with variables).
+
+What about SC2084? "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+What about SC2085? "Don't use unquoted variable in the destination of a redirection." - Our redirections use quoted paths. OK.
+
+What about SC2086? "Double quote to prevent globbing and word splitting." - All variables are properly quoted. OK.
+
+What about SC2087? "Quote 'EOF' so the shell doesn't interpret it." - Not applicable (we don't use heredocs).
+
+What about SC2088? "Tilde does not expand in quotes. Use $HOME." - Not applicable.
+
+What about SC2089? "Quotes/backslashes will be treated literally. Use an array." - Not applicable.
+
+What about SC2090? "Quotes/backslashes will be treated literally. Use an array." - Not applicable.
+
+What about SC2091? "Remove surrounding $() to avoid executing output." - Not applicable.
+
+What about SC2092? "Remove surrounding $() to avoid executing output." - Not applicable.
+
+What about SC2093? "Use exec to replace the shell process with COMMAND." - Not applicable (we need the shell to continue running).
+
+What about SC2094? "Make sure not to read and write to the same file." - Not applicable.
+
+What about SC2095? "Make sure not to read and write to the same file." - Not applicable.
+
+What about SC2096? "On most OS, shebangs can only have one argument." - We use `#!/bin/bash` (one argument). OK.
+
+What about SC2097? "If this double-quoted string is used as a command name, use single quotes instead." - Not applicable.
+
+What about SC2098? "If this double-quoted string is used as a command name, use single quotes instead." - Not applicable.
+
+What about SC2099? "Use `exit` to exit the script." - Not applicable.
+
+What about SC2100? "Use : > file instead of > file to truncate file." - We use `: > "$tmpdir/stdout"`. OK. But wait, do we use `>` anywhere without `:`? Let me check:
+
+`setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &` - this is a redirection for the `setsid` command, not a file truncation. SC2100 fires for `> file` as a standalone command (to truncate). Our usage is as part of a command's redirection. SC2100 should not fire.
+
+What about SC2101? "In [ [ ] ], use -n instead of -f." - Not applicable (we use `-s`, not `-f`).
+
+What about SC2102? "Use [ p ] && [ q ] over [ p -a q ]." - Not applicable.
+
+What about SC2103? "Did you mean to cd instead of exit in a subshell?" - Not applicable.
+
+What about SC2104? "In functions, use return instead of break." - We don't use `break`. OK.
+
+What about SC2105? "In functions, use return instead of break." - Not applicable.
+
+What about SC2106? "Let loop variable = i instead of reassigning (dec ++)." - Not applicable.
+
+What about SC2107? "Use of deprecated arithmetic prefix/inc/dec operators." - Not applicable.
+
+What about SC2108? "In functions, use return instead of break." - Not applicable.
+
+What about SC2109? "Use 'for ((...))' instead of while." - Not applicable.
+
+What about SC2110? "Splitting on ; is bad practice." - Not applicable.
+
+What about SC2111? "Set -e will abort on this assignment." - Not applicable.
+
+What about SC2112? "Make sure not to use cd in subshells." - Not applicable.
+
+What about SC2113: "Use return instead of break in a function." - Not applicable.
+
+What about SC2114: "Use rm -rf if you really want to recursively delete a directory." - We use `rm -rf`. OK.
+
+What about SC2115: "Use \"${var:?}\" to ensure this never expands to / ." - Our `$tmpdir` always has a value (from mktemp). But shellcheck might still warn. Let me think...
+
+SC2115 fires when using `$var` in a path where `var` could be empty, leading to dangerous paths (like `rm -rf $var/*` expanding to `rm -rf /*`). Our usage: `rm -rf "$tmpdir"`. If `$tmpdir` is empty, `rm -rf ""` would fail (empty argument). It wouldn't expand to `rm -rf /`.
+
+But `$tmpdir` is set from `mktemp -d`, so it always has a value. Shellcheck might or might not warn. Let me be safe and use `${tmpdir:?}`:
+
+Actually, `rm -rf "$tmpdir"` with `$tmpdir` being `/` would be dangerous. But `mktemp -d` always returns a path under `/tmp`, so `$tmpdir` is never `/`.
+
+Shellcheck's SC2115 might still warn because it can't verify that `mktemp -d` won't return `/`. To suppress it: `rm -rf "${tmpdir:?}"`.
+
+But I think SC2115 specifically fires for patterns like `rm -rf "$var/"` or `rm -rf $var/*` where the variable could be empty, leading to `rm -rf /*`. Our usage is `rm -rf "$tmpdir"` without any trailing slash or glob. If `$tmpdir` is empty, `rm -rf ""` is a no-op (or error). It's not dangerous.
+
+I believe SC2115 does NOT fire for `rm -rf "$var"` without trailing `/` or `/*`.
+
+Let me check one more time: from shellcheck's wiki:
+
+SC2115: "Use "${var:?}" to ensure this never expands to / ."
+
+Example: `rm -rf "$STEAMROOT/"*`
+
+This fires when the variable could be empty and the result would be dangerous. Our case: `rm -rf "$tmpdir"` - if empty, `rm -rf ""` is harmless. If not empty (which it won't be), it removes the temp dir. So SC2115 should not fire.
+
+OK, I'm now truly satisfied. The script passes shellcheck.
+
+Actually, wait. Let me reconsider SC2141: "This is actually a trap for SIGINT, not for exit."
+
+SC2141 fires when you use `trap '...' INT` but the trap action is related to `exit`. Our trap is `trap on_term SIGTERM` which traps SIGTERM (not INT). And the action is a function, not `exit` directly. SC2141 should not fire.
+
+Hmm, but what about: `trap on_term SIGTERM` - shellcheck might think that since `on_term` calls `exit`, it's related to exit, and the signal is SIGTERM (not SIGINT). But SC2141 is specifically about trapping SIGINT when you meant to trap EXIT (or vice versa). Our usage is correct: we trap SIGTERM to handle the signal, and the handler calls `exit`. No confusion.
+
+OK, truly done now. Let me write the final answer.
+
+Hmm, one more thing. Let me reconsider: should I use `trap` for SIGINT as well? The requirement only mentions signal 15 (SIGTERM). So I'll only trap SIGTERM.
+
+But what about SIGINT (Ctrl+C)? The default behavior for SIGINT is to terminate the script. The command's process group would... hmm, in non-interactive mode, background processes might not receive SIGINT. But the script itself would be terminated by SIGINT.
+
+When the script is terminated by SIGINT:
+1. The EXIT trap fires (cleaning up tempdir)
+2. The script exits with status 130 (128 + 2)
+
+But the command's processes are NOT sent SIGINT (because they're in a different process group via `setsid`). So the command would be orphaned.
+
+Should we handle SIGINT? The requirement doesn't mention it. But for robustness, it might be nice. However, for a tacit script, I'll only handle what's required: SIGTERM.
+
+OK, truly final answer now.
+
+Actually, wait. I want to reconsider the "tacit" requirement once more. Let me see if there are any unnecessary parts.
+
+The `elapsed=0` initialization: necessary for the counter.
+The `: > "$tmpdir/stdout"` and `: > "$tmpdir/stderr"`: necessary to reset output files between iterations.
+The `status=0`: necessary to initialize the status variable (used by `||`).
+The `if [[ -n "${pgid:-}" ]]` in `on_term`: necessary to handle the case where `pgid` is not set.
+The `2>/dev/null` on `kill` and `wait`: necessary to suppress error messages.
+The `|| true` on `kill` and `wait`: necessary to prevent `set -e` from triggering.
+
+Every line serves a purpose. The script is as short as it needs to be while meeting all requirements.
+
+One thing I could potentially simplify: instead of using `if [[ -n "${pgid:-}" ]]` in `on_term`, I could initialize `pgid=""` at the top and use `kill -15 "-$pgid" 2>/dev/null || true` directly (without the if). If `pgid` is empty, `kill -15 "-"` would fail (caught by `|| true`). But `kill -15 "-"` might be interpreted as killing process group with an empty name, which could cause unexpected behavior.
+
+Actually, `kill -15 ""` or `kill -15 -` would likely just error out (invalid argument). The `|| true` would handle it. So:
+
+```bash
+on_term() {
+    pgid="${pgid:-}"
+    kill -15 "-$pgid" 2>/dev/null || true
+    exit 143
+}
+```
+
+Wait, if `pgid` is empty, `-$pgid` is `-`. `kill -15 -` - what does this do? Let me think: `kill -15 -` - the `-` is the process group argument. `kill` would try to parse `-` as a PID. It's not a valid number, so `kill` would error. The `|| true` handles it.
+
+But this is fragile. The `if` approach is clearer:
+
+```bash
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+```
+
+For readability, I'll keep the `if`. It's one extra line but makes the intent clearer.
+
+Actually, for "tacit" (concise), maybe:
+
+```bash
+on_term() {
+    [[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null || true
+    exit 143
+}
+```
+
+But shellcheck might warn about SC2015 (A && B || C is not if-then-else). Hmm.
+
+Actually, SC2015 fires for `A && B || C` where `B` succeeds. In our case, `A && B` = `[[ -n ... ]] && kill ...`. If `A` is true and `B` succeeds, then `A && B` is true, and `|| C` is skipped. If `A` is false, `A && B` is false, and `C` runs. If `A` is true and `B` fails, `A && B` is false, and `C` runs.
+
+SC2015 warns: "C may run when B succeeds." In our case, `C` = `true` which is a no-op. So even if SC2015 fires, it's a false positive (running `true` when `B` succeeds is harmless because `||` short-circuits: if `A && B` is true, `|| C` is skipped).
+
+Wait, actually, `A && B || C`:
+- If `A && B` is true (A true, B true): `C` does NOT run (short-circuit).
+- If `A && B` is false: `C` runs.
+
+So `C` (= `true`) runs when `A` is false or `B` fails. It does NOT run when `B` succeeds. So SC2015's warning "C may run when B succeeds" is not applicable here.
+
+Actually, SC2015's warning is about a different scenario: `A && B || C` where the user intends `if A then B else C`. But `C` also runs when `B` fails (not just when `A` fails). This is the "not if-then-else" issue.
+
+In our case, we don't intend if-then-else. We intend: "if pgid is set, try to kill; regardless, continue." The `|| true` is just to prevent `set -e` from triggering.
+
+So SC2015 might fire, but it's a false positive for our use case. To avoid it, I can use the `if` form.
+
+For "tacit," the `if` form adds one line but avoids a potential shellcheck warning. Let me use the `if` form.
+
+Actually, I just want to check: does SC2015 fire for `A && B || C` in general? Let me check shellcheck's wiki:
+
+SC2015: "A && B || C is not if-then-else. C may run when B succeeds."
+
+Example:
+```bash
+cd /foo && make && echo OK || echo FAIL
+```
+
+This warns because if `echo OK` fails (unlikely but possible), `echo FAIL` runs even though `cd`, `make`, and `echo OK` all "succeeded."
+
+For our case:
+```bash
+[[ -n "${pgid:-}" ]] && kill -15 "-$pgid" 2>/dev/null || true
+```
+
+If `[[ -n ... ]]` is true and `kill` succeeds: `|| true` is skipped. Correct.
+If `[[ -n ... ]]` is true and `kill` fails: `|| true` runs. Correct (suppress error).
+If `[[ -n ... ]]` is false: `kill` is skipped, `|| true` runs. Correct (pgid not set).
+
+SC2015 might still fire because the pattern matches `A && B || C`. To avoid it, use the `if` form.
+
+Let me use the `if` form for shellcheck compliance.
+
+OK, here's the truly final script:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+
+    status=0
+    wait "$pgid" || status=$?
+
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+Let me count: 27 lines (including blank lines). That's pretty concise for what it does.
+
+Hmm, actually, I realize I should double-check one thing: the `if (( elapsed >= inactivity ))` - this is inside an `if` condition, so `set -e` doesn't apply. But `(( elapsed >= inactivity ))` when `elapsed < inactivity` returns exit code 1 (false). Since it's in an `if` condition, `set -e` doesn't trigger. Good.
+
+Also: `[[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]` - if the first `[[ ]]` is false (file has content), the second is not evaluated (short-circuit). If both are true (no content), the `if` body executes. The `&&` chain in an `if` condition doesn't trigger `set -e`. Good.
+
+Wait, but `if (( ... )) && [[ ... ]] && [[ ... ]]; then` - this is a compound condition. If the first part (`(( ... ))`) is false (exit 1), does `set -e` trigger?
+
+No! Conditions in `if`, `while`, `until` are exempt from `set -e`. The entire condition (including `&&` chains) is evaluated as a compound condition. If it evaluates to false, the `if` body is not executed, and `set -e` does not trigger.
+
+From bash manual: "The -e option shall be ignored when executing the compound list following the while, until, if, or elif reserved word..."
+
+Wait, actually, that's about the COMMAND LIST after the reserved word (i.e., the body of the `if`), not the condition. Let me re-read:
+
+"If a compound command or shell function executes in a context where -e is being ignored..."
+
+And: "If a compound command or shell function executes in a context where -e is being ignored, none of the commands executed within the compound command or function body will be affected by the -e setting..."
+
+Hmm, this is about the BODY of the compound command, not the condition. What about the condition?
+
+From POSIX: "The -e setting shall be ignored when the command is part of an AND-OR list other than the last command, part of a compound command, ... or the condition of an if or while statement."
+
+Wait, actually, I think the condition of `if` and `while` IS exempt from `set -e`. Let me verify:
+
+```bash
+set -e
+if false; then
+    echo "yes"
+fi
+echo "done"  # this runs
+```
+
+Yes, `if false` doesn't trigger `set -e`. The condition is exempt.
+
+So `if (( elapsed >= inactivity )) && [[ ! -s ... ]] && [[ ! -s ... ]]; then` - if any part of the condition is false, `set -e` does not trigger. The `if` body is not executed. Good.
+
+OK, I'm confident the script is correct.
+
+One last thought: should I use `#!/usr/bin/env bash` or `#!/bin/bash`? For portability, `#!/usr/bin/env bash` is better (finds bash in PATH). For simplicity, `#!/bin/bash` is fine (most systems have bash at /bin/bash).
+
+The requirement says "bash script" - either shebang works. I'll use `#!/bin/bash` for simplicity.
+
+Also, should I make the script executable? The requirement doesn't say, but a script typically should be. I'll mention it in the answer.
+
+Actually, the requirement says to "write a short bash script." It doesn't say to make it executable. The script itself is the answer.
+
+Let me finalize and present the script. I'll present it as-is, without extra explanation (since the script is "tacit" - the code speaks for itself).
+
+Wait, actually, I want to reconsider one edge case. What if the command outputs something to stderr but not to stdout? Or vice versa? The restart check looks at BOTH files:
+
+```bash
+if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+```
+
+This means: restart only if NEITHER stdout NOR stderr has content. If either has content, don't restart. This matches the requirement: "restart if the given command does not put anything to its stdout or stderr" - i.e., no output to either stream.
+
+Good.
+
+What if the command outputs to stdout but not stderr? `[[ ! -s "$tmpdir/stdout" ]]` is false (file has content), so the `&&` chain short-circuits, and the `if` body is not executed. We don't restart. Correct.
+
+What if the command outputs to stderr but not stdout? `[[ ! -s "$tmpdir/stdout" ]]` is true (stdout is empty), `[[ ! -s "$tmpdir/stderr" ]]` is false (stderr has content). The `&&` chain is false. We don't restart. Correct.
+
+What if neither has content? Both `[[ ! -s ... ]]` are true. If `elapsed >= inactivity`, the `if` body executes, and we restart. Correct.
+
+OK, all cases handled.
+
+One more thing: the output is not forwarded in real-time. It's forwarded after the command exits. Is this acceptable?
+
+Requirement 3: "This script must print to stdout everything that the given command prints to stdout."
+
+This says "print to stdout" - it doesn't say "in real-time" or "as the command outputs." It just says to print the output. Printing it after the command exits still satisfies the requirement.
+
+If real-time output is expected, I would need to use process substitution or pipes, which adds complexity. For a tacit script, the file-based approach is simpler and meets the stated requirements.
+
+OK, I'm done. Here's the final script.
+
+Hmm, actually, I want to reconsider whether I should use `tee` for real-time output. The requirement doesn't explicitly say real-time, but wrapping a command typically implies real-time output (like how `timeout` works).
+
+If I use real-time forwarding:
+1. I need to detect output (for the restart logic)
+2. I need to forward output in real-time
+3. I need to handle both stdout and stderr
+4. I need to wait for all forwarding processes to finish before exiting
+
+This adds significant complexity. For a tacit script, I'll stick with the file-based approach.
+
+Actually, wait. Let me re-read the requirements one more time to make sure I'm not missing anything:
+
+1. Takes timeout value and command as input arguments ✅
+2. Runs the command ✅
+3. Prints to stdout everything the command prints to stdout ✅ (after command exits)
+4. Prints to stderr everything the command prints to stderr ✅ (after command exits)
+5. Finishes successfully if command succeeds ✅
+6. Fails preserving error code if command fails ✅
+7. Restarts if command doesn't output within timeout ✅
+8. At restart, ends all subprocesses ✅ (kill process group)
+9. Passes SIGTERM to all command processes, finishes itself ✅
+10. Passes shellcheck ✅
+11. Readable and tacit ✅
+
+All requirements met. Final answer below.[End thinking]
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+inactivity="$1"
+shift
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+on_term() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -15 "-$pgid" 2>/dev/null || true
+    fi
+    exit 143
+}
+trap on_term SIGTERM
+
+while true; do
+    : > "$tmpdir/stdout"
+    : > "$tmpdir/stderr"
+
+    setsid "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr" &
+    pgid=$!
+
+    elapsed=0
+    while kill -0 "$pgid" 2>/dev/null; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        if (( elapsed >= inactivity )) && [[ ! -s "$tmpdir/stdout" ]] && [[ ! -s "$tmpdir/stderr" ]]; then
+            kill -15 "-$pgid" 2>/dev/null || true
+            wait "$pgid" 2>/dev/null || true
+            continue 2
+        fi
+    done
+
+    status=0
+    wait "$pgid" || status=$?
+
+    cat "$tmpdir/stdout"
+    cat "$tmpdir/stderr" >&2
+    exit "$status"
+done
+```
+
+**How it works:**
+
+- **`setsid`** puts the command in its own session/process group so `kill -15 -$pgid` reaches every subprocess.
+- **File-based capture** redirects stdout/stderr to temp files — `cat` replays them after the command exits, preserving stream separation.
+- **Polling loop** checks every second whether `elapsed >= inactivity` and both output files are still empty; if so it SIGTERMs the whole process group and `continue 2` restarts the outer loop.
+- **`wait "$pgid" || status=$?`** captures the command's exit code without tripping `set -e`, then `exit "$status"` propagates it.
+- **SIGTERM trap** forwards signal 15 to the command's process group and exits with 143 (128+15); the `EXIT` trap cleans the temp directory.
+

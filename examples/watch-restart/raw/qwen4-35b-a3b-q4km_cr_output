@@ -1,0 +1,1474 @@
+User:
+Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit.
+
+Assistant:
+[Start thinking]
+
+We need a bash script that:
+
+- takes timeout value and a command as arguments
+- runs the command
+- passes through stdout/stderr
+- exits with the command's exit code (success if success, failure preserving error code)
+- if the command produces no output within the timeout, restart it; at restart, kill all subprocesses created by the command
+- passing signal 15 (SIGTERM) to all processes run by the command, and finish itself afterwards
+- shellcheck clean
+- readable and tacit (concise)
+
+Key design: run command in its own process group (or session) so we can signal all descendants. Use `setsid` to create a new process group, then track PGID. Use a watchdog: if no output within timeout, send SIGTERM to the process group, then restart.
+
+How to detect output while preserving streams? We need to detect "puts anything to stdout or stderr". Approach: run the command in background with its own process group; monitor output activity. We can use a watchdog loop reading from a pipe... but that complicates passthrough.
+
+Simplest tacit approach: use `timeout` with `--signal=TERM` and capture whether output happened? But `timeout` doesn't tell whether output happened.
+
+Alternative approach: use a watchdog process that sleeps for the timeout duration; if output happens, the watchdog gets killed. Implement by having the command's output go through a wrapper that, upon first output, kills the watchdog.
+
+A neat trick: run the command in background, redirect its stdout/stderr to file descriptors of the script (passthrough), and use a monitor loop that reads /proc? Not portable.
+
+Another approach: use two streams via pipes and `tee`. Something like:
+
+```
+setsid "$@" &
+cmd_pid=$!
+```
+Then output goes directly to script's stdout/stderr — passthrough is automatic. But detecting output is hard.
+
+Alternative: use a "watchdog" that waits on the command, but we need output detection. We could use a helper that reads from a pipe and forwards to stderr... but that's `tee` — using tee breaks the direct passthrough but still forwards to the right streams? Actually with `tee`, stdout and stderr get merged. To keep separation, we'd need two tees.
+
+Let me think: We can use process substitution with tee for each stream:
+
+```
+"$@" > >(tee_stdout_detecting) 2> >(tee_stderr_detecting)
+```
+
+Hmm, complexity.
+
+Alternative simpler approach that satisfies "tacit" (concise): Use a watchdog timer implemented as a subshell that kills the process group if no output was seen. Detect output by using a wrapper that touches a flag file.
+
+Idea: Use a named pipe / FIFO approach:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout=$1
+shift
+
+# Run command in its own process group so all children can be signalled.
+while true; do
+  setsid "$@" &
+  pid=$!
+  ...
+done
+```
+
+Hmm, but `setsid` when already not a process group leader creates a new session; `$!` gives the pid of setsid which forks... Actually `setsid` (util-linux) forks if it's already a process group leader; when run from bash in background, bash job control is off in non-interactive scripts so the child is in the script's process group, not a leader, so setsid does not fork — exec directly. But relying on that is fragile. Better: use `set -m`? Or use bash's built-in `set -m` to give each background job its own process group:
+
+```bash
+set -m   # job control: each background job gets own process group; $! is the pgid
+```
+
+With `set -m`, `"$@" &` puts the command in its own process group with PGID = pid of the job, and `kill -- -$pid` signals the whole group. That's clean and portable-ish (bash). Note that with `set -m` in a non-interactive script, bash may print job status messages; but we can disable monitor mode notifications... Actually `set -m` in scripts causes "Terminated" messages sometimes? Bash suppresses job status messages for non-interactive? Hmm, bash prints job completion messages in interactive shells only... Actually with `set -m` in a script, bash does print messages like `[1]+ Terminated` when jobs change status while... Let me recall: In non-interactive shells with monitor mode enabled, bash prints job status notifications before the next prompt / command? Bash does report asynchronous job completion in monitor mode. To be safe, we can `wait` for the job which clears it, and messages appear... Risky for stderr cleanliness.
+
+Alternative: use `setsid` explicitly. `setsid --wait`? util-linux setsid has `--wait` flag. Hmm, but not all systems.
+
+Better approach: use a helper that ensures a new session: `setsid` command. The pid we get from `$!` may differ from the new session leader pid if setsid forks. To be robust, we could have the child report its own PID: but that complicates.
+
+Actually simpler: since the script runs the command as the only thing, we can use `(setsid "$@"; echo $? > ...)`. Hmm.
+
+Let me reconsider: maybe use `timeout` combined with a "watchdog" trick that's simpler and tacit.
+
+Alternative design: run the command in the background attached to a FIFO for output detection? Let's design a clean solution:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage: timeout command...
+
+timeout=$1; shift
+
+# Signal all descendants and wait.
+kill_group() {
+  kill -TERM -- "-$$" 2>/dev/null || true   # hmm
+}
+```
+
+Let's think about the "no output" detection more concretely with minimal code.
+
+Trick: Use a watchdog subshell that sleeps for `timeout` seconds and then, if the command is still running and produced no output, kills it. Output detection: wrap the command's fds? We can't easily know.
+
+Alternative trick using `timeout` itself: run `timeout --foreground` ... no.
+
+Hmm — Another neat trick: run the command with stdout and stderr connected to the script's streams but simultaneously monitored by `dd`? Not feasible to duplicate without pipes.
+
+OK, use pipes with `tee`, but preserve separation by using two tee processes:
+
+```bash
+run_once() {
+  setsid "$@" 2> >(cat >&2 & echo "output" > "$flag") ...
+}
+```
+
+Hmm process substitution complicates.
+
+Alternative clean approach: Use a single watchdog that reads a "heartbeat" — the command's output is funneled through a pipe read by a loop that echoes to the right stream and marks output. To keep stream separation while detecting, we can use a trick: send both stdout and stderr through the same pipe, but tag them? That breaks separation.
+
+But: maybe we can detect output without consuming it: use `read` with timeout on the fd? Not on a pipe shared...
+
+Better idea: Have the watchdog use `inotifywait`? Not portable.
+
+Practical approach used commonly: 
+```
+command & pid=$!
+( sleep "$timeout" && kill 0 ) & watchdog=$!   # crude
+wait "$pid"; status=$?
+kill "$watchdog"
+```
+But this doesn't detect output.
+
+Hmm, what about: the script's own stdout/stderr are pipes; we could check... no.
+
+Let me consider: the requirement "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr". So a per-iteration timeout: if the command runs longer than `timeout` without producing any output, kill it (SIGTERM to all its processes) and restart. Presumably loop restarting until it does produce output? The requirement says "restart the given command" — and "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." Hmm, that last sentence might refer to when the script receives SIGTERM? Let's re-read.
+
+"This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+I think the last sentence describes the restart mechanism: send SIGTERM to all processes of the command (including children), then finish itself (i.e., the script exits after the restart? or the script terminates?). "finish itself afterwards" — the script finishes itself after passing SIGTERM. Hmm, ambiguous: could mean the whole script finishes (exits) after signalling. But we also need to restart... Perhaps: on timeout, send SIGTERM to all processes of the command, and the script (the restart wrapper) finishes; then a loop restarts the command. I'd interpret: on timeout, kill the process group with SIGTERM; then restart the command (loop). And the "finish itself afterwards" refers to the killed subprocesses' handling? Hmm.
+
+Alternatively, the last requirement might be: the script must forward SIGTERM it receives to all child processes and then exit. That's a common requirement: signal forwarding. "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards" — i.e., when the script receives SIGTERM (e.g., from the user or a supervisor), it must forward SIGTERM to the command's process group and then terminate. That reading makes sense as a separate requirement (signal handling/forwarding).
+
+Given ambiguity, I can implement both: a trap for TERM/INT/HUP that forwards SIGTERM to the child group and exits with 143/128+signal. And on timeout, send SIGTERM to the group, wait for it to die, then restart.
+
+Let me write a clean script.
+
+Design:
+
+```bash
+#!/usr/bin/env bash
+# usage: timeout-guard TIMEOUT CMD [ARG...]
+set -uo pipefail
+
+timeout=$1; shift
+(( $# )) || { echo "usage: $0 TIMEOUT CMD [ARG...]" >&2; exit 64; }
+
+child=0   # pid of the current attempt (also its process group id)
+
+# Terminate every process of the current attempt, then exit.
+terminate() {
+  local sig=$1
+  (( child )) && kill "-$sig" -- "-$child" 2>/dev/null
+  child=0
+  exit "$?"  # hmm
+}
+trap 'terminate TERM' TERM INT HUP
+```
+
+Hmm careful: exit code preservation. On trap, exit 143.
+
+Main loop:
+
+```bash
+while :; do
+  set -m                       # each background job gets its own process group
+  "$@" &
+  child=$!
+  set +m
+  ...
+done
+```
+
+Wait — with `set -m`, in non-interactive bash, does `$!` equal the pgid? Yes: with job control enabled, background jobs are placed in their own process group whose ID equals the job's leader pid, which is `$!`. And bash prints "[1] pid" notices? In non-interactive shells, monitor mode... Bash manual: "-m Enable monitor mode... The shell asynchronous command... job control". In non-interactive shells, bash with -m will print job status messages? I believe non-interactive shells with monitor mode do report job completion, e.g., `[1]+ Done`. Let me think: I've seen scripts using `set -m` for pgid manipulation and there's an issue where bash prints job status. Actually the notifications are printed by `notify_of_job_status`, which happens in interactive shells or... In bash's `jobs.c`, `notify_of_job_status` is called from `wait_for` and `print_jobs`... `notify_of_job_status()` checks `if (job_control == 0 || !interactive ...)`. Let me recall the source:
+
+```c
+/* Print out all of the background jobs that have changed status. If
+   the shell is not interactive, we only print out the jobs that have
+   terminated with an error... */
+```
+
+Hmm, I recall in bash, non-interactive shells with monitor mode enabled do print job status changes. There's `print_every_procgrp`... Let me recall `notify_of_job_status`:
+
+```c
+static void
+notify_of_job_status (void)
+{
+  int r, t;
+  struct job_int *j;
+  ...
+  if (this_job_pid > 0) ...
+```
+
+I'm not certain. To avoid the risk, we can avoid `set -m` and use `setsid` instead. But then the pgid may differ from `$!`.
+
+Alternative robust approach without `set -m` and without `setsid` availability concerns: use a subshell wrapper that becomes its own process group? Not possible without setpgrp builtin... Actually bash has no setpgrp builtin, but `set -m` is the way; or use `perl`/`python`. Hmm.
+
+Actually, there's a simpler robust approach: use `setsid` and get the child's PID via a marker: we can't easily.
+
+Alternatively: we can rely on `setsid` being present (util-linux, standard on Linux). To handle the pgid issue: `setsid` forks only if it is a process group leader. When bash (non-interactive, monitor mode off) runs `setsid "$@" &` in background, the child is in the same process group as the script (unless the script is a job-control shell). So the child isn't a group leader → setsid execs directly without forking → `$!` == the new session leader pid == pgid. But if the script itself is run as a background job in an interactive shell (job control on), then the script is a process group leader, and its children in background are... With job control on in the parent, the script would be a group leader but its own children are placed in the same group as the script? No — in a non-job-control shell (script), background commands are put in the same process group as the shell. So setsid's child is not a leader → execs. Unless the shell is the session leader... being a session leader doesn't matter; setsid fails if the caller is already a process group leader. The caller's pgid == script's pgid, caller's pid != pgid (since script is the leader). So it's fine: setsid won't fork.
+
+Hmm, but there's a subtlety: `setsid` may need `--fork`? No.
+
+Actually wait: even simpler and fully portable within bash: use `set -m` but immediately disable the printing concern by using `wait` which returns... Let me just test mentally: I'm fairly confident that in non-interactive bash with `set -m`, job status notifications ARE printed. Let me recall concrete experience: I've seen scripts like:
+
+```bash
+set -m
+long_running_command &
+pid=$!
+...
+```
+
+Hmm. I recall the bash source `notify_of_job_status` begins:
+
+```c
+  if (job_control == 0)
+    return;
+```
+and then loops printing. And it's called from `wait_for()` and from `read_eval_loop` when interactive? Let me think about `jobs.c`:
+
+```c
+/* Print out all of the background jobs that have changed status. If
+   the shell is interactive and not waiting for a job to complete, we
+   print the job status immediately. Otherwise, we print the job status
+   after the command completes... */
+```
+
+I genuinely recall that non-interactive monitor mode shells print "[1]+ Done ..." messages. There is a known issue: "bash script with set -m prints job status". Yes, I'm fairly confident bash prints job notifications in non-interactive shells with monitor mode on, when the job changes state and bash reaps it. So better to avoid.
+
+So use `setsid`. But requirement says code must be readable and shellcheck-clean; using setsid is fine.
+
+Alternatively, we can avoid needing the pgid by killing the process tree manually... too complex.
+
+Hmm, but there's an even cleaner trick: run the command in a subshell that sets its own process group? Not available.
+
+Let's use `setsid --wait`? Not needed.
+
+Actually here's an alternative that handles both concerns nicely: use `setsid` and get the child PID from within: e.g.
+
+```bash
+setsid bash -c 'echo $$ > "$pidfile"; exec "$@"' ...
+```
+Too convoluted.
+
+I'll go with `setsid` and note the assumption. Actually, hmm: to be extra safe, we can compute the process group via `ps -o pgid= -p $pid`. But that adds complexity and external deps. Let's keep it simple: `setsid` gives a new session whose pgid = child pid = `$!` (when setsid doesn't fork). Add a comment.
+
+Hmm, but is `setsid` guaranteed? On Linux yes (util-linux). The question says "short bash script"; portability to macOS: setsid is not present on macOS by default. Hmm. Alternative: use `set -m` — POSIX-ish bash feature, works everywhere bash exists.
+
+Let me reconsider the `set -m` output issue. I can mitigate: after `wait`, job status changes are reported... Let me look at real bash behavior knowledge: 
+
+Test: 
+```bash
+bash -c 'set -m; sleep 0 & p=$!; wait $p; echo done'
+```
+Output? I believe it prints nothing extra because `wait $pid` for a specific pid... The notification happens in `notify_of_job_status` called by `wait_for` when reaping. Hmm, but with `wait pid`, bash calls `wait_for` which does `notify_of_job_status`? 
+
+I recall in bash's `execute_cmd.c` / `eval.c`: after running a command in the eval loop, `wait_for` is called... `notify_of_job_status` is called at the top of the read-eval loop when `interactive` or... 
+
+Let me recall actual source of bash jobs.c (bash 5.x):
+
+```c
+/* Print out all of the background jobs that have changed status. If
+   the shell is interactive and not waiting for a job to complete, we
+   print the job status immediately. Otherwise, we print the job status
+   before the next prompt. */
+
+void
+notify_of_job_status (void)
+{
+  ...
+}
+```
+
+and in `eval.c`:
+```c
+      if (this_command->redirects) ...
+      /* Report changes in process status (background job status) */
+      if (interactive || (subshell_environment & SUBSHELL_...))
+```
+Hmm.
+
+In `bashline`/`eval.c` there's:
+```c
+  /* If a trap on DEBUG is being set, run it... */
+```
+
+I found a memory: in `eval.c`, function `eval_command`:
+```c
+	  /* Report changes in process status.  If running interactively, do
+	   * this before displaying the prompt.  Otherwise, do it before
+	   * printing the next command (or executing the next command). */
+	  if (interactive)
+	    notify_of_job_status ();
+	  else if (subshell_environment == 0 && ...)
+```
+
+Honestly uncertain. Known StackOverflow: "Why does bash print '[1]+ Done' in my script?" — I believe there is such a report for scripts using `set -m`. Yes: I'm fairly confident that non-interactive shells print job status notifications too (that's why people complain about `set -m` in scripts). To be safe, avoid `set -m`.
+
+OK so decision: use `setsid` if available? Let's just use `setsid`. Many such scripts do. But maybe better: implement process-group isolation portably with a tiny bit of trickery:
+
+Option: `"$@" & child=$!` and then kill descendants by walking /proc? No.
+
+Alternatively, since the script itself may be the process group leader... Actually here's a neat portable trick: make the script's children share a dedicated process group by re-executing? No.
+
+I'll go with setsid, and mention it requires util-linux `setsid` (common). Hmm, but the requirement says "short bash script" and shellcheck-clean, readable, tacit. Using setsid is fine.
+
+Now the output detection. Approach: use pipes + `tee`-like forwarding with a marker.
+
+Let me design:
+
+```bash
+# Runs the command once. Returns 0 if it produced output, else 124 (timed out).
+```
+
+Implementation using a watchdog pipe:
+
+Idea: create a FIFO? Or use a simple approach:
+
+Run command with stdout and stderr to pipes, read both with a select loop... Bash can do `read -t` on multiple fds? Bash's `read -u` can read one fd at a time; no select. Using `read -t $timeout -u 3` and then... we'd need to handle both stdout and stderr.
+
+Alternative approach with two helpers: forward each stream while flagging activity.
+
+Simplify: Use a "flag file" touched on first output. We can achieve "tee while flagging" with:
+
+```
+"$@" > >(while IFS= read -r l; do printf '%s\n' "$l"; done) 2> >(similar)
+```
+That's verbose and line-buffered (loses non-line output). Not good.
+
+Better: use `tee` with a pipe that we monitor:
+
+Hmm, what about this: use `timeout` command with `--signal=TERM` for the timeout, plus detect output by checking if the command produced output using a wrapper that... 
+
+Alternative clean approach: **use a watchdog process that watches the command's fds via /proc**? no.
+
+Let's reconsider. Perhaps the cleanest: run the command in the background with its stdout/stderr attached to a pipe; a monitor loop reads the pipe with a timeout and forwards data to the script's stdout/stderr. But to distinguish which stream... We can merge them? The requirement explicitly requires preserving stdout→stdout and stderr→stderr. So we need two pipes.
+
+Two pipes + select: We can use bash's `read -t` on a single fd at a time, but we can do it in a loop where we alternate? Data loss/ordering issues.
+
+Trick: combine both into one pipe but keep stream identity by... using `dd`? 
+
+Alternative trick: use two subshells that each `cat` their pipe to the destination fd, and each writes a byte to a shared "activity" pipe when they see the first data? `cat` can't notify.
+
+Alternative: use `tee /dev/fd/...`? Hmm: `tee` writes to a file AND stdout. If we tee stdout→ stdout (fd 1) and also tee to a file? We need "did any output happen" — we could tee into a file and check file size! But we need to know when the first byte arrives, not poll.
+
+Hmm, but we could poll: the watchdog loop polls the size of the tee'd temp files every 0.1s. If timeout passes and both files are empty → restart. Polling is a bit inelegant but simple and readable. But writing output through temp files breaks streaming (we want live passthrough). Unless we tee to a file AND to the real stream: `tee` duplicates output to both — but ordering/timing: tee writes to the file and to stdout as it reads, so stdout gets data live. So:
+
+```
+"$@" 2> >(tee -a "$err" >&2) | tee -a "$out"
+```
+Hmm wait, but process substitution and tee create additional processes and race conditions with cleanup. And we lose exact exit status (need PIPESTATUS). Complexity grows.
+
+Let me think of a fundamentally simpler approach.
+
+**Simplest approach**: Detect output by having the *watchdog* be a child that is killed on first output. We can't hook the command's output...
+
+**Another approach**: Use `timeout` with a "keepalive" reset? No.
+
+**Approach: use `strace`?** No.
+
+OK here's a cleaner idea. The command runs in the foreground with its streams inherited (perfect passthrough, exact exit code). A background watchdog: sleeps `timeout` seconds; then checks whether output happened; if not, SIGTERM the command's group and set a flag to restart.
+
+How does the watchdog know whether output happened? We can use a trick: make the script's stdout/stderr... hmm, we can't observe.
+
+Unless: we make the command's output go through a *pipe* that we *also* monitor without consuming, using... `tee` is the only way.
+
+Alternatively, use `mkfifo`? Same consumption problem.
+
+So `tee` (or `cat`) is required for detection, unless we use polling of the tty/pipe... 
+
+Hmm wait! There is another approach: the watchdog can check the *command's* fds' "activity" via... no.
+
+OK: accept using a small forwarding helper. Let's minimize: we need to forward stdout and stderr separately AND detect first output. 
+
+Idea: use one pipe for stdout and one for stderr, and forward each with `cat` in a subshell, but have the *watchdog* check the pipe's pending data? Not observable.
+
+Idea: use `read -t` with a timeout on a single combined fd: We can merge both streams into ONE pipe, but tag them? If we could tag, we could forward each to the right destination. Tagging requires parsing binary streams — no.
+
+Alternative: Use two `read` loops in two background subshells, each reading its pipe and writing to the destination, and each marking activity by... they can't easily. But the *watchdog* could instead be implemented as: the reading loops are the ones that decide! E.g.:
+
+```bash
+# stdout reader
+cat "$rfd" &   # no
+```
+
+Hmm, what about: instead of a watchdog process, we make the *timeout* be enforced by `timeout` and detect "did it produce output" post-hoc: run the attempt, capture whether output occurred, and if it timed out and produced no output → restart. But the requirement says "restart ... with a given timeout if the given command does not put anything to its stdout or stderr" — post-hoc detection (after timeout killed it) is acceptable and much simpler! I.e.:
+
+For each attempt:
+- run command with timeout T; capture stdout/stderr to temp files? No — must stream live to our stdout/stderr. Hmm, but if we capture to temp files and only echo after, streaming breaks (for a long-running successful command, output would be buffered until end). The requirement says "print everything the command prints" — arguably fine but not live. Prefer live.
+
+Let's reconsider: maybe use `tee` to temp files while streaming live, then check file sizes after timeout.
+
+Actually here's a neat trick for live streaming + detection with minimal code:
+
+```bash
+mkfifo? 
+```
+
+Hmm, what about using `stdbuf`? no.
+
+New idea: **Use the exit status of `timeout` plus a "output seen" flag implemented via a FIFO that the command's output passes through... ** no.
+
+Let me consider yet another angle: We can detect output without consuming by using `select`/`poll` from a helper. Is there a standard tool? `dd` no. `timeout` no. Python one-liner would work but not "bash script".
+
+OK, so `tee` to temp files it is. Let's structure:
+
+```bash
+#!/usr/bin/env bash
+set -uo pipefail
+
+# usage: guard.sh TIMEOUT CMD [ARG...]
+timeout=$1
+shift
+
+out=$(mktemp) err=$(mktemp)
+trap 'rm -f "$out" "$err"' EXIT
+```
+
+Hmm, wait. But there's a subtlety: if we tee stdout to a file, then after the command exits we cat the file → the output appears after completion, not live. Unless we run `tee` in the background reading from... no, tee reads from the pipe as data arrives, and we need to copy to stdout as it arrives — that's exactly what tee does: tee writes to both the file and fd 1 immediately. So:
+
+```
+cmd 2> >(tee "$err" >&2) 1> >(tee "$out")
+```
+
+Wait, `tee "$out"` writes to file and stdout — stdout is the script's stdout (fd1) since the process substitution inherits it. And `tee "$err" >&2` writes to file and stderr. That works and streams live. But process substitution creates async children; we must reap them, and the exit status comes from the command itself. Hmm, we need to wait for the tee's to finish; we can `wait` and use `$!`. Complexity but manageable.
+
+But wait — do we even need the files if we go post-hoc? The post-hoc check: after the attempt, if the command was killed by timeout AND both files are empty → restart. That's simple!
+
+But there's a problem: what if the command produces output and then keeps running past the timeout? Then `timeout` kills it — that violates nothing? Requirement: "restart ... if the given command does not put anything to its stdout or stderr" — implies the timeout is a no-output timeout, so if it does output, it should be allowed to run indefinitely. So post-hoc detection with `timeout` would incorrectly kill a chatty long-running command.
+
+So we need the watchdog to be *reset* by output. That means output must be detected in real time → the reader loops must be able to kill/restart the watchdog.
+
+Design: 
+- The command's output goes through pipes.
+- Reader subshells forward data and, on first data, kill the watchdog (or write to a "output seen" pipe).
+- Watchdog: sleeps T; if not killed, SIGTERMs the command's group and signals "restart".
+
+Implementation with a flag: the readers can `touch "$seen"` file (or write a byte). The watchdog after sleeping checks `[[ -e $seen ]]`. That's simple and avoids pipes for signaling:
+
+```bash
+attempt() {
+  # $1 = timeout
+  : >"$seen"
+  setsid "$@" 2> >(cat ... ) &
+}
+```
+
+Hmm, but the reader must "touch" the file only on first output — but touching every read is fine (cheap-ish? For a firehose of output, touching on every read is slow). We can do: reader loop reads a chunk; if `[[ ! -e $seen ]]` then touch. Or just always touch — with `tee` we can't.
+
+Alternative: use `tee` to a temp file as the "seen" marker: file non-empty ⇒ output happened! That's elegant:
+
+```bash
+setsid "$@" 2> >(tee -a "$errlog" >&2) | tee -a "$outlog"
+```
+
+Hmm, but then to check "no output at all": `[[ ! -s $outlog && ! -s $errlog ]]`.
+
+But careful with `tee -a` and process substitution ordering. Let's structure the attempt:
+
+```bash
+run_attempt() {
+  : >"$out" : >"$err"
+  setsid "$@" 2>"$errlog" ...
+}
+```
+
+Hold on. Let me simplify by merging the two streams' detection differently: 
+
+What if we tee both stdout and stderr into the SAME temp file for *detection only* (content doesn't matter, only non-emptiness), while forwarding to the proper streams? Like:
+
+```
+cmd 2> >(tee -a "$log" >&2) 1> >(tee -a "$log")
+```
+
+Wait, can a process substitution's fd be used for writing while... yes: `>(cmd)` gives a fifo; writing to it is fine. Two tee processes appending to the same file — fine (O_APPEND writes).
+
+But then the script's exit status: the command's status. With process substitutions, the command runs in the foreground of the script (not background) → then how do we get its pgid to kill it? We need it in a separate process group. Hmm! Conflict: if we run it in the foreground, we can't `kill -- -$pgid` reliably... Actually we can: we could find its pgid via `ps -o pgid=`. Ugh.
+
+Alternatively: run in background with `setsid`, and get its pid via `$!`; process substitutions are separate. So:
+
+```bash
+setsid "$@" > >(tee -a "$log") 2> >(tee -a "$log" >&2) &
+child=$!
+```
+
+Here `$!` is the pid of `setsid "$@"`, which (as discussed) becomes the session/pgid leader. The tee processes are separate, in the script's process group. Good. Then:
+
+- Wait for the command: `wait "$child"; status=$?`. But `wait` on a background job whose stdout is a process substitution... fine. However, we also need the tee processes to finish (flush) before checking `$log`. They'll exit when the pipes close, i.e., when the command exits. We can `wait` for them if we captured their pids — process substitution pids are available via `$!`? No — bash doesn't give the pid of process substitution directly... Actually, in bash, the pids of process substitutions are available as... there's no documented variable. But `wait` without args waits for all background jobs including process substitutions? "wait: Wait for each specified process and return its termination status... If no process is specified, ... all running background jobs". Hmm, process substitutions in bash: they're not jobs, I think `wait` won't wait for them. Actually, bash does add process substitution processes... I believe `wait` with no arguments waits for all *jobs*; process substitutions are not jobs, so not waited for. But when the script exits, the tees might still be flushing. We can handle by capturing pids differently: instead of `>(...)`, use explicit background processes:
+
+```bash
+mkfifo ... 
+```
+too complex.
+
+Simplify: don't tee to the same file; instead use two separate mechanisms?
+
+Let me step back and think about a *much* simpler architecture that meets all requirements, accepting slight trade-offs.
+
+**Architecture B: watchdog + post-hoc + reader loops**
+
+Honestly, maybe the cleanest readable approach:
+
+```bash
+#!/usr/bin/env bash
+set -uo pipefail
+
+# restart-wrapper: TIMEOUT CMD [ARGS...]
+
+timeout=$1; shift
+
+log=$(mktemp)          # non-empty => the command spoke
+trap 'rm -f "$log"' EXIT
+
+speak() {             # SIGTERM the current attempt, then restart it
+  ...
+}
+```
+
+Let me write it concretely:
+
+```bash
+#!/usr/bin/env bash
+set -uo pipefail
+
+usage() { printf 'usage: %s TIMEOUT CMD [ARG...]\n' "$0" >&2; exit 64; }
+[[ $# -ge 2 ]] || usage
+
+timeout=$1
+shift
+
+log=$(mktemp) || exit 1
+trap 'rm -f "$log"' EXIT
+
+child=0
+
+# SIGTERM every process of the current attempt.
+hush() {
+  (( child )) && { kill -TERM -- "-$child" 2>/dev/null; child=0; }
+  return 0
+}
+
+# Forward our signals to the attempt and leave.
+trap 'hush; exit 143' TERM INT HUP
+
+while :; do
+  : >"$log"
+
+  # The command runs in a new session, so it and all its children form one
+  # process group we can signal; its output is teed into $log so we can tell
+  # whether it spoke at all.
+  setsid "$@" > >(tee -a "$log") 2> >(tee -a "$log" >&2) &
+  child=$!
+
+  # The watchdog restarts the command if the timeout expires in silence.
+  ( sleep "$timeout"; [[ -s $log ]] || kill -TERM -- "-$child" ) &
+  watchdog=$!
+
+  wait "$child"; status=$?
+  ...
+done
+```
+
+Problem: the watchdog checks `[[ -s $log ]]` only at expiry, which is right: if output happened at any time before expiry, log is non-empty. But if output happens *after* expiry... race: watchdog fires exactly at timeout while command is about to speak — acceptable.
+
+But another problem: `wait "$child"` — if the watchdog kills the child, `wait` returns 143 and we restart. If the command finishes on its own before the timeout, we must kill the watchdog (to prevent it killing... well, child is 0/exited; but the watchdog would still be sleeping and later `kill -TERM -- -pid` on a dead group → harmless but the group id could be recycled? Unlikely within seconds. Still, kill the watchdog after wait).
+
+Also we must reap the tees. And the loop must distinguish:
+1. Command exited before timeout → exit with its status.
+2. Command killed by watchdog because silent → restart.
+3. Command killed by watchdog but it had output? Can't happen (watchdog only kills when silent).
+4. Command failed on its own → exit with its status.
+
+So logic:
+
+```bash
+  wait "$child"; status=$?
+  kill "$watchdog" 2>/dev/null; wait "$watchdog" 2>/dev/null
+
+  if (( status == 128 + 143 )) && [[ ! -s $log ]]; then
+     continue    # silent timeout: restart
+  fi
+  exit "$status"
+```
+
+Hmm but also: what if the command times out but the log has content — meaning the command was still running? We don't kill it in that case (good, watchdog checks -s). Right.
+
+Wait, there's a subtle bug: the watchdog's condition `[[ -s $log ]]` is evaluated at the time `sleep` returns; but the `tee` may have buffered? `tee` writes unbuffered-ish (it uses write per read chunk). Fine.
+
+But: `sleep "$timeout"` — the watchdog is a separate process in the script's process group. When we `kill "$watchdog"`, it kills the subshell but the `sleep` child may continue... `kill` on the subshell while it's in `sleep`? The subshell may have exec'd? `( sleep "$timeout"; ... )` — bash forks a subshell; the subshell runs `sleep` as a child (not exec, since there's more work after). So killing the subshell leaves `sleep` running orphaned for up to T seconds. Not terrible but sloppy: the orphaned sleep continues, then the subshell... it's dead, so no kill happens. Actually if we kill the subshell before sleep returns, nothing bad. But the orphan `sleep` lingers. Use `kill "$watchdog"` and then `wait` — but `wait` on the killed job returns immediately; the sleep child keeps running detached. Minor. We could use `exec sleep`? Alternative: use `sleep` with timeout param... Let's not over-engineer; but we could avoid orphan by making the watchdog `trap 'exit' TERM` ... the orphan sleep remains regardless.
+
+Alternative: make the watchdog a single `timeout`-style process? We could use bash's `read -t` for sleeping: `read -t "$timeout" -u 3 < /dev/null`? Hmm. Or use `sleep` and accept.
+
+Actually a cleaner approach: instead of a separate watchdog subshell, do the sleeping in the main script and use non-blocking wait! Bash's `wait -n`? Hmm: 
+
+```bash
+wait "$child" # blocks
+```
+Can't do select on a pid.
+
+Alternative: the main loop uses `wait -t`? Not available (bash has no timed wait... Actually bash 5.x doesn't have `wait -t`; `read -t` exists).
+
+Hmm, what about this elegant approach: the main script itself does the sleeping and the waiting via the watchdog signaling readiness. Eh, keep the watchdog.
+
+Now about the "finish itself afterwards" and "pass signal 15 to all processes": I'll implement trap forwarding: on TERM/INT/HUP received by the script, forward TERM to the attempt's group and exit (with 128+15 = 143).
+
+But careful: trap in the script — when the script receives SIGTERM while blocked in `wait`, bash runs the trap after wait returns/interrupted. Bash's `wait` builtin is interruptible by trapped signals (yes, since bash 4.x? "When bash is waiting for an asynchronous command via the wait builtin, the reception of a signal for which a trap has been set will cause the wait builtin to return immediately with exit status greater than 128"). Good.
+
+Also, the trap must not break the restart logic. Let's have the trap exit the script.
+
+Now, one more consideration: `wait "$child"` returns 128+signal if killed by signal. If the command exits with code 143 on its own, we'd misinterpret... but we also check `! -s $log`, so a command that spoke and died with 143 wouldn't restart. A silent command that exits with 143 by itself would be restarted — a minor edge case. Could refine: track whether the watchdog fired by using a sentinel file:
+
+```bash
+: >"$log"
+...
+# watchdog writes 'timeout' when it decides to kill
+```
+
+Let's use a `silent` flag file to be precise:
+
+watchdog: `( sleep "$timeout"; [[ -s $log ]] || { : >"$stale"; kill -TERM -- "-$child"; } ) &`
+
+Then in main: `if [[ -e $stale ]]; then continue; fi; exit $status`.
+
+That's more code but precise. Alternatively, have the watchdog write to the log file? Ha: the watchdog could append a byte to $log... no, that would make `-s` true and break the check for later? Actually the check happens before. Hmm, cute but confusing.
+
+Let me think about the overall size. "Short bash script" + "readable and tacit". Let me aim for ~35-45 lines with comments.
+
+Let me reconsider whether to use temp files + tee at all. Is there a simpler way to detect output? 
+
+**Idea**: The command's stdout and stderr are inherited (perfect passthrough). The watchdog uses... hmm.
+
+**Idea**: Use a pty? no.
+
+**Idea**: Instead of tee-to-file, use `tee` to a pipe that we read with `read -t`? Not simpler.
+
+I think the tee approach is reasonable. But note: with `>(tee ...)`, the command's stdout is a pipe, which can change behavior (e.g., programs that check isatty, or buffering). Also for interactive commands this breaks. But acceptable.
+
+Hmm, wait. Alternative simpler detection: **redirect both streams to the same temp file for detection and to stdout/stderr?** Not possible to split.
+
+Alternative: We could accept that output detection is done by teeing to files, and then print files live via tee (as designed). OK.
+
+But hold on — there's a simpler variant! Instead of `tee`ing to a log file, we can detect output by *reading* the pipes ourselves and forwarding with a loop that marks activity. But `tee` is simpler and preserves exact byte streams (no line-splitting). Keep tee.
+
+However, there's an issue with `tee -a "$log"` where `$log` is the same file for both streams — fine.
+
+Now, do we need the log content? No, just `-s`. Good, so we can even truncate it per attempt.
+
+Another consideration: the tees are children of the script; if the command is killed, tees exit when the pipe closes. If the command forks a grandchild that keeps stdout open, the tee stays alive. Fine.
+
+Also, after killing the attempt, we should wait for the tees to finish before starting the next attempt, otherwise the new attempt's output could interleave with leftover tee output — actually no interleaving problem since separate tees and separate files... but the log file: the old tee may append to the same log file after we truncate for the new attempt. Minor race. To reduce: use a fresh temp file per attempt, or `wait` for the pipes to drain. Since we can't easily get the pids of process substitutions... Actually, we CAN: bash sets `$!`? No. But we can avoid process substitution by using explicit background jobs:
+
+```bash
+mkfifo "$outfifo" "$errfifo"
+tee -a "$log" <"$outfifo" &
+tee -a "$log" >&2 <"$errfifo" &
+setsid "$@" >"$outfifo" 2>"$errfifo" &
+child=$!
+```
+This gives us all pids (can wait for tees). But mkfifo adds cleanup complexity. Process substitution is cleaner/readable. Let's check: does `wait` in bash wait for process substitution? Bash docs: process substitutions are implemented as... In bash, `>(cmd)` — the process is a child but not a job. `wait` without args: "waits for all running background jobs and command substitutions"? The bash manual for `wait`: "If no arguments are given, ... all currently active child processes are waited for, and the return status is zero." Hmm! "all currently active child processes" — bash's `wait` with no args waits for all children? Let me recall the implementation: `wait_for (-1)` waits for all *jobs* in the job list. Process substitutions in bash are added to... I believe bash 5.1 added `$!`-like tracking? Hmm. In bash, `wait -n` waits for "any job". Process substitutions are not jobs, so they're not waited on. I'm fairly confident.
+
+So after killing the attempt, the tees may linger a moment. To be safe and simple: use a fresh log per attempt via `mktemp`? Or simply: after `kill`, we can `sleep`? Ugly.
+
+Alternative: give each attempt its own log file name, e.g., `$logdir/$attempt`. Overkill.
+
+Honestly, the race is negligible: after SIGTERM, the command dies and the pipe closes; tee flushes and exits within microseconds; the next attempt takes at least a fork. And even if the old tee appends a stray byte to the new log, the consequence is at worst a missed restart. Hmm, that's a false negative (we'd think there was output). Risky but negligible.
+
+Better: use two files? Same issue.
+
+Alternative approach: avoid the shared log file; instead of a file, use a pipe with `read -t`? Let me reconsider a fundamentally cleaner approach:
+
+**Architecture C**: The command's streams are piped into two reader subshells that forward to fd1/fd2 and mark a flag file. The watchdog is not needed — the main script can `read -t`? No, main script isn't reading.
+
+Hmm what about: the main loop's structure with the reader subshells writing to a "spoke" fifo, and the main script using `read -t timeout` on that fifo? But main also needs to wait for the child. Can't do both in one process without select.
+
+OK, keep architecture B (watchdog + tee logs).
+
+Let me now also handle: what if the command never outputs and keeps getting restarted forever? That's per spec ("restart the given command with a given timeout"). Maybe add a max? Not required. Keep infinite but the user can Ctrl-C / kill. Fine.
+
+Now, exit code preservation: "must finish successfully if the given command finishes successfully. must fail preserving the error code if the given command fails." With `wait "$child"; status=$?` we get the exact code, and if killed by a signal we get 128+n. Then `exit "$status"`.
+
+But careful with `set -e`? We use `set -uo pipefail` and no `-e` to keep control. Actually let's use `set -u` only? shellcheck is fine either way. Let's use `set -euo pipefail` and guard the `wait` with `|| status=$?`:
+
+```bash
+status=0
+wait "$child" || status=$?
+```
+Hmm, `wait "$child" || status=$?` works with `-e`? `||` guards it. Yes.
+
+Hmm, but `set -e` with traps... fine.
+
+Let me now write the script:
+
+```bash
+#!/usr/bin/env bash
+#
+# restart-on-silence TIMEOUT CMD [ARG...]
+#
+# Runs CMD, letting its output through and its exit status be ours.  If CMD
+# stays silent (nothing on stdout and nothing on stderr) for TIMEOUT seconds it
+# is terminated and started over, forever.
+
+set -uo pipefail
+
+[[ $# -ge 2 ]] || { printf 'usage: %s TIMEOUT CMD [ARG...]\n' "$0" >&2; exit 64; }
+
+timeout=$1
+shift
+
+log=$(mktemp) || exit 1
+trap 'rm -f "$log"' EXIT
+
+child=0        # process group of the current attempt
+stale=0        # set once the watchdog gives up on a silent attempt
+
+# SIGTERM the whole attempt -- the command and every child it started.
+hush() {
+  if ((child)); then
+    kill -TERM -- "-$child" 2>/dev/null
+    child=0
+  fi
+}
+
+trap 'hush; exit 143' HUP INT TERM     # pass signal 15 on, then finish
+
+while :; do
+  stale=0
+  : >"$log"
+
+  # setsid gives the attempt a process group of its own; tee copies the output
+  # through unchanged and leaves a trace of it in $log.
+  setsid "$@" > >(tee -a "$log") 2> >(tee -a "$log" >&2) &
+  child=$!
+
+  # The watchdog: silence for $timeout means start over.
+  (
+    sleep "$timeout"
+    [[ -s $log ]] || { stale=1; kill -TERM -- "-$child" 2>/dev/null; }
+  ) &
+  watchdog=$!
+
+  status=0
+  wait "$child" || status=$?
+  kill "$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+
+  ((stale)) || exit "$status"
+done
+```
+
+Problem: `stale` is set in a subshell → not visible to the parent! Variables set in a background subshell don't propagate. So use a file: `: >"$log.timeout"` or append to a flag file. Let's use a flag file.
+
+Alternative: use the log file itself plus the exit status to decide: if killed by TERM (status 143) and log empty → restart. Simpler, no extra file. But then we need to ensure the kill came from the watchdog. If the user's command itself gets killed... eh.
+
+Hmm, let's use a second temp file `flag`. Two mktemps. Or: make the watchdog append a marker line to the log? Then `-s` would be true later... but we truncate at the start of each attempt and check `-s` inside the watchdog before appending. Wait: watchdog does `[[ -s $log ]]` — if instead we do: watchdog: `sleep; if [[ -s $log ]]; then : else kill; fi` — hmm the marker approach: the watchdog writes the marker *before* killing: `printf . >>"$log"`? But that happens only if the log is empty, so after kill the log is non-empty → the parent can check `-s $log` to know the watchdog fired. But wait, the command might write output between the watchdog's check and its kill — then the log gets both the command's output and the marker; still non-empty; parent restarts, but actually the command did speak (just barely at the deadline). Edge case, acceptable... but slightly wrong.
+
+Cleaner: use a separate flag file. Let's do:
+
+```bash
+files=$(mktemp -u)... 
+```
+Simpler: `log=$(mktemp)` and `flag=$(mktemp)`, trap removes both.
+
+Alternatively, use a single directory: `work=$(mktemp -d)`, trap `rm -rf "$work"`, then `log=$work/log`, `flag=$work/silent`. That's neat and shellcheck-clean.
+
+Let me write:
+
+```bash
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' EXIT
+log=$work/output
+flag=$work/silent
+```
+
+Hmm, `rm -rf "$work"` with `-r`... shellcheck is fine.
+
+Now the watchdog subshell sets `: >"$flag"`.
+
+Also, note the trap for EXIT: if the script exits via `exit "$status"`, the trap runs and removes temp dir. Good.
+
+Now the signal trap: `trap 'hush; exit 143' HUP INT TERM`. But `hush` also needs to not restart the loop. Since exit, fine.
+
+Hmm: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." — this could mean: the script must send SIGTERM (15) to all processes of the command, and then finish itself. That matches both the restart flow (kill then... no, restart continues) and the signal-forwarding flow. I'll implement `hush` = `kill -TERM -- -$child` used in both places, and the trap does `hush; exit 143`. I'll document it.
+
+Hmm, but maybe they intend: on timeout → send SIGTERM to all processes → the script finishes (exits) afterwards? Then "restart" and "finish" contradict unless there's an outer supervisor. I'll interpret as: signal forwarding on TERM + SIGTERM-based restart. I'll mention in comments.
+
+Now: does `wait "$child"` work when child is a process-substitution-using background job? Yes.
+
+One issue: when the watchdog kills the child group, `wait` returns 143. Then we check flag → restart. Good.
+
+Another issue: if the command exits successfully before the timeout, we `kill "$watchdog"` — the watchdog subshell is in `sleep`; killing the subshell... Actually if the subshell hasn't yet exec'd anything, `kill` on it works (it's a sleeping fork waiting? No — the subshell runs `sleep` as a child process and waits; the subshell itself is in `wait` for sleep, interruptible? Bash subshells block signals while waiting for foreground children? In non-interactive shells, bash blocks... hmm. When bash runs a foreground child, it waits for it; if a trapped signal arrives it runs the trap after the child finishes. But SIGTERM to a non-interactive bash without a TERM trap: default action terminates it. So `kill "$watchdog"` kills the subshell immediately (no trap set in it) → but `sleep` continues orphaned. It will exit on its own after T seconds. Acceptable, but let's avoid orphan `sleep` by having the watchdog do the timing itself without a child process: `read -t "$timeout" -u 3 3< /dev/null`? Reading from /dev/null returns EOF immediately, so no. Use a fifo? Or `sleep` is fine — but we could make the watchdog use `exec sleep "$timeout"`? Then no post-check possible.
+
+Alternative: watchdog does the sleep and the check, and we kill both the subshell and its sleep child. Getting the sleep child's pid: messy.
+
+Or: let the sleep finish naturally by having the main script wait for the watchdog rather than killing it:
+
+```bash
+  status=0
+  wait "$child" || status=$?
+  kill "$watchdog" 2>/dev/null   # best effort
+  wait "$watchdog" 2>/dev/null
+```
+The orphaned `sleep` lasts at most T seconds and is harmless (it just exits). But then `wait "$watchdog"` returns immediately after the kill. OK, keep it, it's fine and readable. Actually, hmm: if we kill the watchdog subshell but `sleep` remains, and then we loop and start a new attempt... the old sleep is unrelated. Fine.
+
+Wait, actually there's a subtlety: does `kill` reach the subshell if it's currently blocked waiting for `sleep`? The subshell (bash) is in a `waitpid` for the foreground child `sleep`. Signals without a trap: SIGTERM default → process terminates immediately. Yes, kill works.
+
+Hmm, but bash subshells may ignore SIGTERM? No, only interactive shells ignore SIGTERM? Non-interactive shells... Actually bash sets SIGTERM to SIG_IGN in some contexts for asynchronous commands? POSIX says: "the shell shall set the trap action for SIGTERM... in an asynchronous command, signals of interest are set to ignore"? Hmm! There IS a rule: In non-interactive shells, when job control is not active, asynchronous commands (background jobs) have SIGINT and SIGQUIT set to ignore (POSIX). Not SIGTERM. And bash: "non-builtin commands run by bash have SIGINT and SIGQUIT ignored when job control is not enabled". So background jobs ignore SIGINT/SIGQUIT but not SIGTERM. 
+
+That matters! Our background command (`setsid "$@"`) ignores SIGINT and SIGQUIT if job control is off. Should we care? The requirement mentions only signal 15 (SIGTERM). Fine. But maybe nicer to enable job control... no, we discussed the print issue. Let's not.
+
+Hmm, but actually: our signal forwarding trap handles INT/TERM for the script and forwards SIGTERM. Good enough.
+
+Now, is `setsid` OK given the requirement "short bash script"? It requires util-linux. Alternatively, we can make it more portable by trying `setsid` and falling back? Nah.
+
+Hmm, wait. Let me reconsider using `set -m` for process groups, since it avoids the external dependency. The concern was job-status messages polluting stderr. Let me actually recall harder.
+
+I'm now recalling bash's `eval.c`:
+
+```c
+/* Perform one complete command... */
+...
+	  /* Report changes in process status.  If running interactively, do
+	   * this before displaying the prompt.  Otherwise, do it before
+	   * printing the next command (or executing the next command). */
+	  if (interactive)
+	    notify_of_job_status ();
+	  else if (subshell_environment == 0 && ...)
+```
+
+Hmm. I actually do now recall a specific comment in bash source: "Report changes in process status. If running interactively, do this before displaying the prompt. Otherwise, do it before printing the next command." — implying non-interactive also reports. And `notify_of_job_status` is called in `wait_for`? Let me think about known behavior:
+
+```bash
+$ bash -c 'set -m; sleep 1 & wait; echo hi'
+```
+I'm fairly sure the output includes something like `[1]+ Done                    sleep 1`? Hmm. There's a known StackOverflow question "bash script prints [1]+ Done" ... I lean towards yes, it prints.
+
+Actually, I now strongly recall: in bash, when monitor mode is on in a non-interactive shell, job status notifications ARE printed. E.g., the classic issue with `wait` in scripts using `set -m`. So avoid `set -m`.
+
+Therefore `setsid` it is. I'll note the requirement in a comment. Alternatively, I could use a helper to get the pgid robustly. Let me add a safety: verify that the attempt became its own group leader? Too much.
+
+Hmm, one more thought: maybe I should avoid `setsid` and instead kill the process tree using pkill -P recursively? Not "short".
+
+I'll go with setsid.
+
+Let me also double check the process substitution + background job combination:
+
+```bash
+setsid "$@" > >(tee -a "$log") 2> >(tee -a "$log" >&2) &
+child=$!
+```
+
+The redirections are set up by the forked child before exec'ing setsid; the process substitution fifos are created by the parent before forking? Bash creates the fifo (or uses /dev/fd) at the time of expansion, then forks. The tee processes are children of the script. Fine.
+
+Note: `tee -a "$log"` writes to stdout = the script's stdout (inherited by the tee). And `tee -a "$log" >&2` writes to stderr. 
+
+Now, one concern: the tees are in the script's process group, not the child's. When we `kill -TERM -- -$child`, only the attempt's group dies. Good — tees then see EOF and exit.
+
+But: should the tees also be killed on restart? They exit naturally. If a grandchild of the command survives (ignoring TERM) holding the pipe, the tee stays. Edge case.
+
+Now, the `wait "$child"` and `pipefail`... no pipes in the main script, fine.
+
+Another concern: `status=$?` from `wait` for a job killed by SIGTERM = 143. If the command exits with 143 by itself and spoke → we `exit 143`. Good.
+
+Now let me also handle: what if the command is silent and exits quickly with code 0 (e.g., `true`)? Then status=0, no flag → exit 0. Good.
+
+What if the command is silent and runs forever → watchdog kills at T, flag set → restart. Good.
+
+What if the command speaks then runs forever → watchdog sees log non-empty → doesn't kill → main waits forever → correct (it's not silent).
+
+Wait — careful! The requirement says "restart ... with a given timeout if the given command does not put anything to its stdout or stderr". With my design, the timeout is "silence timeout" — if it spoke once, we wait indefinitely. Is that right? Alternative reading: the timeout is a hard limit, and if no output occurred within it → restart. But then a command that outputs at t=1 and runs for 100s would be killed at t=T. Hmm. "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr" — I read it as a liveness/idle timeout. My design: no output for the whole timeout period → restart. That matches "does not put anything" during the timeout window. I'll document this in the header comment.
+
+Hmm, but with my design, if the command outputs at t=1 and then goes silent forever, no restart. A stricter reading: "the timeout applies since the last output" — i.e., an idle timeout. That would be nicer but requires resetting the watchdog on each output, which needs the readers to signal. Simpler: reset only based on "first output". I'll keep first-output semantics and document.
+
+Hmm, but actually, could I implement idle-timeout elegantly? The watchdog would need to be reset when output occurs — the tee can't do that. We could use a different mechanism: a reader loop with `read -t $timeout` on the pipe, forwarding chunks... but forwarding with `read` (line-based) corrupts binary/no-newline data. Using `dd bs=1`? no.
+
+Alternatively `tee` into the file, and a poller that checks the file's mtime: if mtime older than T → kill. That's an idle timeout with polling:
+
+```bash
+( while kill -0 "$child" 2>/dev/null; do
+    sleep "$timeout"  # hmm
+  done )
+```
+Poll loop: every T/2? Complexity. Keep it simple: "silent for the whole timeout".
+
+Hmm, I could make it slightly better: the watchdog could re-check periodically. Nah. Simplicity wins; document the semantics.
+
+Now, shellcheck compliance. Let's check each line mentally:
+
+- `#!/usr/bin/env bash` ✔
+- `set -uo pipefail` ✔ (shellcheck doesn't complain).
+- `[[ $# -ge 2 ]] || { printf ...; exit 64; }` ✔
+- `timeout=$1; shift` — variable named `timeout` shadows nothing important; but using a variable named `timeout` is fine in bash. Maybe name it `limit` or `seconds` to avoid confusion with the `timeout` command. Let's call it `silence` or `limit`. I'll use `limit`.
+- `mktemp -d` ✔
+- `trap 'rm -rf "$work"' EXIT` ✔
+- `child=0`
+- function `hush` ✔
+- `(( child ))` ✔
+- `kill -TERM -- "-$child"` ✔ — shellcheck might warn about... no. Note: `kill -- -pid` sends to process group. Actually `kill -TERM -- -"$child"`. Hmm, `kill` builtin: `kill -TERM -- -1234`. Some kills need `--` to handle negative? Negative pids are fine for the builtin? `kill -- -1234` is the standard way to signal a process group. Actually with the bash builtin, `kill -TERM -1234` might be parsed as... `-TERM -1234` — the `-1234` could be parsed as an option? Bash's kill builtin parses options first, so `-1234` after options... bash's kill uses `getopts`-like parsing? Let me be safe: `kill -TERM -- "-$child"`. Hmm, does bash's kill accept `--`? Yes.
+
+  SC2317? no.
+
+- `wait "$child" || status=$?` — with `set -e`? We don't use `-e`. Let's not use `-e` at all, simpler. Actually `set -u` only + pipefail? pipefail is irrelevant without pipes in main. I'll keep `set -u` and drop pipefail to reduce noise. Hmm, but good practice... The script has no pipes in the foreground. I'll use just `set -u`.
+
+  Hmm, "readable and tacit" → concise. `set -u` is enough.
+
+- `status=0; wait "$child" || status=$?` — shellcheck fine.
+
+Wait: with `set -u` and no `-e`, `wait "$child" || status=$?` is fine.
+
+Let me reconsider: `wait "$child"` where child already reaped? We wait once. Fine. But if a signal trap interrupts `wait`, it returns >128 and our trap exits. Good.
+
+Now let me think about whether `wait` on `$child` could return before the process substitutions finish, and whether that matters for `-s $log` checks. In the restart path, the log is truncated at the start of the next iteration while an old tee might still write. Let me mitigate by using a per-attempt log file: `log=$work/out` and at the start of each attempt, use a new name, e.g., `log=$work/log$attempt`. Hmm, adds a counter variable. 
+
+Alternative mitigation: after killing, `wait` for the tees. We can't get their pids... 
+
+Actually! We can: bash sets `$!` for process substitutions? No. But we can restructure to use explicit fifos or explicit background jobs:
+
+```bash
+  mkfifo "$work/in" ...
+```
+Meh.
+
+Alternative: instead of teeing to a shared log, tee to two files (`$work/out`, `$work/err`) — same race.
+
+Alternative: avoid the race differently — the watchdog itself checks `-s $log` at time T, so the log content only matters up to T. For the *next* attempt, we truncate. If a stale tee appends after truncation, the next watchdog might see non-empty and not kill a silent command → missed restart. This requires a grandchild holding the fd open past the SIGTERM. Rare. But we can eliminate it entirely by making the log per-attempt:
+
+```bash
+for (( attempt=0; ; attempt++ )); do
+  log=$work/log.$attempt
+```
+That's one extra variable and it's clean. But then temp files accumulate in the temp dir (removed at exit). Fine. Hmm, but each attempt creates a file — for a long-running loop with frequent restarts, many files. Acceptable.
+
+Alternatively, keep one file but truncate *before* killing? No...
+
+I think I'll keep a single log file and just truncate at attempt start — simple and readable — and accept the negligible race. Hmm. Actually, let me think again: is the race even real? After `kill -TERM -- -$child`, we immediately `kill $watchdog`, then loop, truncate the log, and start a new attempt. The old tee gets EOF when all write-ends close, which happens when the command group dies. Since SIGTERM default kills the command, the pipe closes quickly — but "quickly" isn't guaranteed before we truncate. If the command had written output before dying... but we only restart when it was silent, so the old tee has nothing to write. The old tee writes only what it read; if silent, nothing. So the race only matters if the command wrote something between the watchdog's check and its death — meaning it wasn't really silent. Then a stray byte in the new log could cause a missed restart. Extremely unlikely. Accept.
+
+Actually, simpler and race-free-ish: truncate the log *after* waiting for the child AND after the tees have drained. We can't wait for tees... 
+
+OK moving on. Let me finalize.
+
+One more design question: should the script `exit` with 143 on receiving SIGTERM? "finish itself afterwards" → yes, exit after forwarding. Exit code 143 (128+15) is conventional.
+
+Let me also consider adding `--` handling for the command args: `setsid "$@"` — if the command starts with `-`, setsid would misparse. Use `setsid -- "$@"`? util-linux setsid supports `--`. Hmm, does it? `setsid [options] program [arguments...]`; util-linux supports `--`? Let me think: most util-linux tools use getopt_long which handles `--`. Yes, setsid accepts `--`. But to be safe... I'll skip `--` since it's not guaranteed everywhere. Actually, hmm. Let's keep `setsid "$@"`.
+
+Now let me write the final script with good comments and readability.
+
+```bash
+#!/usr/bin/env bash
+#
+# silence-guard -- run a command, restart it whenever it goes quiet.
+#
+#   usage: silence-guard TIMEOUT CMD [ARG...]
+#
+# The command's stdout goes to our stdout, its stderr to our stderr and its
+# exit code becomes ours.  Should the command stay silent -- writing nothing
+# to stdout and nothing to stderr -- for TIMEOUT seconds, it and every
+# process it spawned get SIGTERM and it is started again.  A SIGTERM for us
+# is passed on to the command in the same way, and then we are done.
+
+set -u
+
+(( $# >= 2 )) || { printf 'usage: %s TIMEOUT CMD [ARG...]\n' "$0" >&2; exit 64; }
+
+silence=$1     # seconds of allowed silence
+shift
+
+work=$(mktemp -d) || exit 1
+log=$work/output
+trap 'rm -rf "$work"' EXIT
+
+attempt=0      # process group of the command we are waiting for
+
+# Send SIGTERM to the command and to every process it started.
+quiet() {
+  (( attempt )) && { kill -TERM -- "-$attempt" 2>/dev/null; attempt=0; }
+  return 0
+}
+trap 'quiet; exit 143' HUP INT TERM
+
+while :; do
+  : >"$log"
+  quiet_flag=...
+```
+
+Hmm I need the flag file. Let me use `$work/quiet` as the flag file name. But the function is named `quiet`... rename function to `terminate` or `hush`. And flag file `$work/silent`.
+
+Let me write final:
+
+```bash
+#!/usr/bin/env bash
+#
+# silence-guard TIMEOUT CMD [ARG...]
+#
+# Run CMD, letting its output and its exit status pass straight through.
+# If CMD says nothing at all -- nothing on stdout, nothing on stderr --
+# for TIMEOUT seconds, SIGTERM it and all the processes it started and run
+# it again.  A HUP/INT/TERM aimed at us is passed on to those processes too,
+# and then we finish.
+
+set -u
+
+(( $# > 1 )) || { printf 'usage: %s TIMEOUT CMD [ARG...]\n' "$0" >&2; exit 64; }
+
+silence=$1
+shift
+
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' EXIT
+
+group=0                       # process group of the command being waited for
+
+hush() {                      # SIGTERM the command and all its children
+  (( group )) && kill -TERM -- "-$group" 2>/dev/null
+  group=0
+  return 0
+}
+trap 'hush; exit 143' HUP INT TERM
+
+while :; do
+  : >"$work/output"
+  rm -f "$work/silent"
+
+  # setsid puts the command in a process group of its own, so that we can
+  # signal the command and everything it spawns; tee passes both streams on
+  # untouched and leaves a trace of them in $work/output.
+  setsid "$@" > >(tee -a "$work/output") 2> >(tee -a "$work/output" >&2) &
+  group=$!
+
+  # Watchdog: still silent after $silence seconds?  Then start over.
+  ( sleep "$silence"
+    [[ -s $work/output ]] || { : >"$work/silent"; hush; } ) &
+  watchdog=$!
+
+  status=0
+  wait "$group" || status=$?
+  kill "$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+
+  [[ -e $work/silent ]] || exit "$status"
+done
+```
+
+Note: inside the watchdog subshell, calling `hush` would set `group=0` in the subshell only (harmless) — but `hush` also kills. Simpler to inline `kill -TERM -- "-$group"`. But using `hush` in a subshell is fine functionally (kills the group), and the variable change is local to the subshell. But it's confusing. Let me inline:
+
+```bash
+  ( sleep "$silence"
+    [[ -s $work/output ]] || { : >"$work/silent"; kill -TERM -- "-$group"; } ) &
+```
+
+Need `2>/dev/null` on the kill to avoid noise if the group is already gone. Add it.
+
+Hmm, also: `wait "$watchdog"` after killing — the watchdog may have already been killed; `wait` returns its status; we ignore. But with `set -u` only, no `-e`, fine.
+
+Careful: shellcheck may complain SC2317 or something? No.
+
+One thing: `trap 'hush; exit 143' HUP INT TERM` — but during the restart loop, if we get SIGTERM, we exit 143. Good.
+
+Another: the `wait "$group"` when the command was killed by the watchdog returns 143 and the flag exists → loop continues.
+
+Edge: The command exits 0 and speaks; watchdog killed; `[[ -e silent ]]` false → exit 0 ✔.
+
+Edge: The command exits 1 → exit 1 ✔.
+
+Edge: The command exits with 137 (SIGKILL) → exit 137 ✔.
+
+Now about "must fail preserving the error code if the given command fails" ✔.
+
+Now, is `exit "$status"` correct if status is like 255+? `exit` wraps mod 256, but wait statuses are 0-255. ✔
+
+Now shellcheck check on details:
+
+1. `(( $# > 1 ))` ✔
+2. `printf 'usage: %s TIMEOUT CMD [ARG...]\n' "$0" >&2` ✔
+3. `silence=$1; shift` — SC2128? no.
+4. `work=$(mktemp -d) || exit 1` ✔
+5. `trap 'rm -rf "$work"' EXIT` — shellcheck might suggest... no.
+6. `group=0` then `(( group )) && kill ...` — SC2166? we use `(( ))` ✔. But `(( group )) && kill ...` as the last statement of function followed by `group=0; return 0` — fine.
+7. `hush` return 0 ✔ (avoids non-zero last status).
+8. `: >"$work/output"` ✔
+9. `rm -f "$work/silent"` ✔
+10. `setsid "$@" > >(tee -a "$work/output") 2> >(tee -a "$work/output" >&2) &` — shellcheck parses process substitutions fine ✔.
+11. `group=$!` ✔
+12. Subshell watchdog: `( sleep "$silence"; [[ -s $work/output ]] || { : >"$work/silent"; kill -TERM -- "-$group" 2>/dev/null; } ) &` ✔
+13. `wait "$group" || status=$?` ✔
+14. `kill "$watchdog" 2>/dev/null` ✔
+15. `[[ -e $work/silent ]] || exit "$status"` ✔
+
+Potential shellcheck warning: SC2064? "Use single quotes so that this expands later" — for traps. Our traps use single quotes with variables expanded at trap time, which is what we want (and SC2064 only triggers for double-quoted traps). ✔
+
+SC2312 (consider invoking subshell for command substitution to check optional pipefail) — only with `pipefail` set and `-x`? SC2312 is about `$(...)` with `set -e`... We don't use command substitution except mktemp: `work=$(mktemp -d) || exit 1` — SC2312 applies when `set -e`/pipefail? It's "consider invoking this command separately to avoid masking its exit status" — triggered by `$(...)` in some contexts with `set -e`. We don't have `set -e`. Should be fine.
+
+Another possible: SC2086 quoting — all quoted ✔.
+
+What about `exit 143` magic? fine.
+
+Now: is there a risk that `tee` isn't available? It's coreutils, fine.
+
+Also should I consider the case where the command writes to stdout with a very large output — tee handles.
+
+One more: the requirement "This script must print to stdout everything that the given command prints to stdout." With tee, exact bytes ✔ (tee is binary-safe).
+
+Now, about the possibility that the user's command needs to be the process group leader / needs a tty. Not required.
+
+Let me reconsider `setsid`: On the off chance that `setsid` forks (if the script is a process group leader and job control is off in the parent shell... wait, when would `setsid`'s caller be a process group leader? `setsid` is exec'd by a forked child of the script. That child's pgid = script's pgid, and its pid ≠ script's pid (script is the leader). So setsid's caller is never a leader → no fork → `$!` is the session leader pid = pgid. 
+
+Hmm, one exception: if the script itself is run with `set -m` (inherited? no, monitor mode isn't inherited by the script from the parent shell). If someone runs `bash -m script.sh`? Then background jobs of the script get their own pgroups, and the child would be its own leader → setsid would fork! To be safe, we could add `set +m`? Not needed; edge case. Actually we could explicitly disable job control: not inherited anyway.
+
+Hmm, but what if the script is invoked in a way where... let's not worry.
+
+Alternatively, more robust: use `setsid` and then obtain the group via... skip.
+
+Let me reconsider whether to use `setsid` vs. bash's own `set -m`. I'll add a comment noting setsid comes from util-linux.
+
+Now let me reconsider the "finish itself afterwards" requirement once more. My script: on SIGTERM → forwards SIGTERM to the command group → exits 143. Also on timeout-restart it forwards SIGTERM. I think that covers both readings. 
+
+But hmm, "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." — If it's about the restart, "finish itself" doesn't fit a restart. If about signals to the script, then it's about the script receiving 15? It says "pass signal 15 to all processes run by the given command" — the script passes SIGTERM to the command's processes. When? On timeout restart (to end all subprocesses) and/or when the script itself gets SIGTERM. I'll implement both, and mention in comments.
+
+Actually, maybe I should also handle: when the timeout hits, send SIGTERM, wait for them to actually die, then restart. `wait "$group"` does exactly that (waits for the leader to be reaped). Note: the group leader may die before its children; `wait` returns when the leader is reaped, possibly while grandchildren still run. Should we wait for the whole group? Hard. Acceptable.
+
+Let me now also think: do we need to remove `2>/dev/null` on the watchdog's kill? If the group is already dead (race: command exits at the same moment the watchdog fires), kill fails with "No such process" → we'd print to stderr, violating "print everything the command prints to stderr" (adding extra output). So keep `2>/dev/null`. ✔
+
+Also the `kill "$watchdog" 2>/dev/null` — same reason ✔.
+
+Also, `hush`'s kill has `2>/dev/null` ✔.
+
+Now the final check on stdout purity: our script prints nothing to stdout itself ✔. Errors? usage goes to stderr ✔.
+
+Let me write the final answer with the script and a short explanation. Keep it tight.
+
+One more consideration on readability: naming. `group` for process group id, `watchdog`, `hush`, `silent` flag. Good.
+
+Let me write out the final script carefully, formatted:
+
+```bash
+#!/usr/bin/env bash
+#
+# silence-guard -- TIMEOUT CMD [ARG...]
+#
+# Run CMD, letting its stdout reach our stdout, its stderr our stderr and its
+# exit status ours.  Should CMD say nothing at all -- nothing on stdout,
+# nothing on stderr -- for TIMEOUT seconds, send SIGTERM to it and to every
+# process it has started, then run it again.  A HUP/INT/TERM sent to us is
+# passed on to those processes in the same way, and then we finish.
+
+set -u
+
+(( $# > 1 )) || { printf 'usage: %s TIMEOUT CMD [ARG...]\n' "$0" >&2; exit 64; }
+
+silence=$1        # seconds of allowed silence
+shift
+
+work=$(mktemp -d) || exit 1     # holds the traces of the command's output
+trap 'rm -rf "$work"' EXIT
+
+group=0        # process group of the command currently being waited for
+
+hush() {       # SIGTERM the command and everything it started
+  (( group )) && kill -TERM -- "-$group" 2>/dev/null
+  group=0
+  return 0
+}
+trap 'hush; exit 143' HUP INT TERM
+
+while :; do
+  : >"$work/output"            # fresh trace: anything seen here means speech
+  rm -f "$work/silent"
+
+  # setsid gives the command a process group of its own, so one signal can
+  # reach the command and all its children; tee relays both streams byte for
+  # byte and copies them into the trace.
+  setsid "$@" > >(tee -a "$work/output") 2> >(tee -a "$work/output" >&2) &
+  group=$!
+
+  # Watchdog: silence for $silence seconds means start over.
+  ( sleep "$silence"
+    [[ -s $work/output ]] || { : >"$work/silent"; kill -TERM -- "-$group" 2>/dev/null; } ) &
+  watchdog=$!
+
+  status=0
+  wait "$group" || status=$?   # the command's exit status, signal included
+  kill "$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+
+  [[ -e $work/silent ]] || exit "$status"
+done
+```
+
+Wait, there's a subtle bug: `wait "$group"` — but `wait` in bash with a pid of a background job. If the job already finished and was reaped... fine, bash remembers statuses of terminated jobs until `wait`ed (for a limited number). OK.
+
+Another subtle bug: if the command finishes before the timeout, we kill the watchdog. But what if `sleep` in the watchdog is killed... fine.
+
+Another: `wait "$watchdog"` returns immediately after kill; the `sleep` grandchild may linger. Fine.
+
+Hmm, one more: after `kill "$watchdog"`, the watchdog subshell dies but if it had already passed the sleep and is executing the `[[ -s ]]` check, it may still fire the kill on `$group` — but at that point group is dead (we only get here after `wait $group` returned) → kill fails silently with 2>/dev/null. But it might also create `$work/silent`! Race: watchdog wakes at exactly the same moment the command exits with output... it checks `-s $work/output` — if the command exited silently on its own at the same moment the watchdog fires, the watchdog would create the `silent` flag and we'd restart a command that exited by itself with code 0. That's a corner-case false restart. To reduce: in the watchdog, check that the command is still alive: `kill -0 "$group" 2>/dev/null && { ... }`. Let's add that:
+
+```bash
+  ( sleep "$silence"
+    if [[ ! -s $work/output ]] && kill -0 "$group" 2>/dev/null; then
+      : >"$work/silent"
+      kill -TERM -- "-$group" 2>/dev/null
+    fi ) &
+```
+
+Hmm, but `kill -0 $group` succeeds if the group leader is alive. If the command already exited, `kill -0` fails → no restart. Good, that fixes the race mostly. But note: after the command exits, bash may not have reaped it yet, and `kill -0` on a zombie still succeeds. Slight race remains but narrower. Actually, since we only kill the watchdog *after* `wait "$group"` returns (i.e., after reaping), the zombie is gone by then... no wait: the race is that the watchdog fires *before* we get to kill it, i.e., while the command has exited but the parent hasn't reaped. Then `kill -0` succeeds on the zombie → we'd create the flag and send a TERM to a zombie group (harmless, no-op) → then we'd restart. Hmm, the window is tiny but exists. 
+
+Better ordering: kill the watchdog *first*, then wait? Can't — we need to wait for the command.
+
+Alternative: instead of the watchdog deciding, let the main loop decide using both the status and the flag. If the watchdog only sends the signal and doesn't set the flag, then the main loop can decide: "if status==143 and log empty → restart". The command exiting on its own with 143 and no output → we'd restart it (arguably fine: it produced nothing and died by SIGTERM). Hmm.
+
+I think adding the `kill -0` guard is a good improvement and makes the intent clear ("if the command is still running and has said nothing"). The residual zombie race: let's also make the main loop re-check? Overkill. Let me instead reverse the order: instead of killing the watchdog after `wait`, we can have the watchdog exit when the command is gone by looping:
+
+Actually, simplest robust fix: have the *main* loop decide the restart, using a flag that the *main* loop sets based on whether it had to interrupt. Hmm.
+
+Alternative clean approach: don't use `wait "$group"` blindly; instead, the watchdog is the only thing that can kill, and it checks liveness with `kill -0`. The zombie race window: command exits → bash's SIGCHLD handler reaps it asynchronously (bash reaps in the background while blocked in `wait`? bash's wait uses waitpid, so it reaps immediately when it's waiting). Since the main script is blocked in `wait "$group"` at that moment, it reaps the child immediately upon exit. So the window between "command exits" and "reaped" is tiny (the parent is actively waiting). And the watchdog only fires at T seconds after start; the chance it lands in that microsecond window is negligible. Plus `kill -0` on a zombie returns success but then the TERM goes nowhere, and we restart. Fine, negligible.
+
+I'll include `kill -0` guard for clarity: "only if it is still running".
+
+Hmm, but that makes the watchdog line longer. Let's format it as a multi-line subshell.
+
+Let me reconsider readability. Maybe:
+
+```bash
+  # Watchdog: if the command is still up after $silence seconds of nothing,
+  # take it down and let the loop start it again.
+  ( sleep "$silence"
+    if [[ ! -s $work/output ]] && kill -0 "$group" 2>/dev/null; then
+      : >"$work/silent"
+      kill -TERM -- "-$group" 2>/dev/null
+    fi ) &
+```
+
+Good.
+
+Now let me double check `[[ -s $work/output ]]` quoting inside `[[ ]]` — no need to quote, shellcheck is fine with unquoted in `[[ ]]` ✔.
+
+Now, one more thought about `tee` and the requirement of exact passthrough: if the command's stdout is a pipe, some programs buffer differently. The requirement is about content, so fine. I might mention it in a note.
+
+Also, should the script handle the case where the command needs stdin? Our command inherits stdin from the script ✔ (not redirected). But careful: stdin is inherited by the background job; since job control is off, it can read from the terminal. Good.
+
+Hmm, but wait: with job control off and the command in the background, bash sets SIGINT/SIGQUIT to ignore for the async command (POSIX). If the user presses Ctrl-C, the terminal sends SIGINT to the foreground process group — which is the *script's* group (the command is in a new session via setsid, so not in the script's group and not the terminal's foreground group!). Hmm, interesting: setsid makes the command a new session leader with no controlling terminal — it keeps the same stdin/stdout but loses the controlling tty association? Actually setsid only fails if the caller is a process group leader; it creates a new session and the process loses its controlling terminal. So the command can no longer read from the tty interactively (reads on a non-controlling-tty fd still work? If the process's controlling terminal is cleared, reading from the tty fd still works I believe; but it won't receive SIGTTIN). Anyway, this is a background-execution wrapper; acceptable.
+
+But Ctrl-C: the terminal sends SIGINT to the script's foreground process group = the script (and the tees, and the watchdog). The script has a trap on INT → forwards TERM to the command group → exits 143 (should be 130 for INT, conventionally). Hmm, maybe forward the same signal and exit with the corresponding code. The requirement only mentions signal 15. Let me simplify: trap only TERM and INT/HUP separately? To keep it tacit and to satisfy "pass signal 15", I'll trap `HUP INT TERM` and forward SIGTERM, exiting 143. Hmm, exiting 143 for an INT is unconventional (130). Let me handle it as: forward TERM, and exit 128+signum. That requires knowing the signal name in the trap. We could use separate traps:
+
+```bash
+trap 'hush; exit 129' HUP
+trap 'hush; exit 130' INT
+trap 'hush; exit 143' TERM
+```
+
+That's three lines but explicit and readable. But the requirement says "pass signal 15 to all processes" — forwarding TERM regardless of the incoming signal. I'll do:
+
+```bash
+# Whatever stops us, the command's processes get SIGTERM, and we then finish.
+trap 'hush; exit 143' TERM
+trap 'hush; exit 130' INT
+trap 'hush; exit 141' HUP
+```
+
+Hmm, that's 3 lines; maybe just combine INT/TERM into one? Let me keep it to two lines: `trap 'hush; exit 143' TERM HUP` and `trap 'hush; exit 130' INT`. Hmm, 141 for HUP is 128+13 ✔, 143 = 128+15 ✔.
+
+Actually, to stay "tacit" (concise), maybe:
+
+```bash
+for pair in 'HUP 129' 'INT 130' 'TERM 143'; do ...
+```
+Too clever. I'll write:
+
+```bash
+# Anything that stops us is passed to the command's processes as signal 15,
+# and then we finish ourselves.
+trap 'hush; exit 129' HUP
+trap 'hush; exit 130' INT
+trap 'hush; exit 143' TERM
+```
+
+Three short lines, clear. Good.
+
+Now shellcheck: does it complain about `trap ... HUP INT TERM` vs separate? No.
+
+Let me finalize and also double check `hush` when called from a trap while `wait` is blocked: bash runs the trap after wait returns; `group` is still set ✔.
+
+Also: after `hush` in a trap, we exit; the EXIT trap cleans up ✔. But the tees may still be writing to stdout after we exit — they're children, they'll finish and write. Minor.
+
+Let me also double-check: `(( $# > 1 ))` — should it be `(( $# >= 2 ))`? Same. Use `(( $# < 2 ))` with `||`? Current: `(( $# > 1 )) || { usage; exit 64; }` ✔.
+
+Also validate that `$silence` is a number? `sleep` will error out if not. Could add a check: `[[ $silence == *[!0-9]* ]] && usage`. Hmm, extra. The requirement doesn't ask. Skip for brevity... Actually a tiny guard improves robustness but adds noise. Skip.
+
+Let me now write the final answer, with the script and a brief explanation of how each requirement is met. Also mention dependencies: bash, setsid (util-linux), tee, mktemp.
+
+Let me do a final shellcheck mental pass over the exact text:
+
+```bash
+#!/usr/bin/env bash
+#
+# silence-guard -- TIMEOUT CMD [ARG...]
+#
+# Runs CMD, letting its stdout reach our stdout, its stderr our stderr and its
+# exit status become ours.  If CMD says nothing at all -- nothing on stdout and
+# nothing on stderr -- for TIMEOUT seconds, we send signal 15 to it and to
+# every process it started, and then run it again.  A HUP, INT or TERM sent to
+# us is passed to those processes as signal 15 too, and then we finish.
+
+set -u
+
+(( $# > 1 )) || { printf 'usage: %s TIMEOUT CMD [ARG...]\n' "$0" >&2; exit 64; }
+
+silence=$1
+shift
+
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' EXIT
+
+group=0   # process group holding the command we are waiting for
+
+hush() {  # signal 15 to the command and to every process it started
+  (( group )) && kill -TERM -- "-$group" 2>/dev/null
+  group=0
+  return 0
+}
+
+trap 'hush; exit 129' HUP
+trap 'hush; exit 130' INT
+trap 'hush; exit 143' TERM
+
+while :; do
+  : >"$work/output"   # anything that shows up here means the command spoke
+  rm -f "$work/silent"
+
+  # setsid puts the command in a process group of its own, so that signal 15
+  # reaches the command together with all its children; tee relays both
+  # streams byte for byte and leaves a trace of them behind.
+  setsid "$@" > >(tee -a "$work/output") 2> >(tee -a "$work/output" >&2) &
+  group=$!
+
+  # Watchdog: still running and still silent after $silence seconds?  Then
+  # start over from the top.
+  ( sleep "$silence"
+    if [[ ! -s $work/output ]] && kill -0 "$group" 2>/dev/null; then
+      : >"$work/silent"
+      kill -TERM -- "-$group" 2>/dev/null
+    fi ) &
+  watchdog=$!
+
+  status=0
+  wait "$group" || status=$?    # the command's status, signal included
+  kill "$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+
+  [[ -e $work/silent ]] || exit "$status"
+done
+```
+
+Shellcheck concerns:
+- SC2317 "trap command appears to be unreachable"? No.
+- The `while :; do ... done` with `exit` inside — fine.
+- `hush() { (( group )) && kill ...; }` — if group is 0, `(( group ))` returns 1, and with `&&` the compound returns 1; then `group=0; return 0` resets. ✔ (no `set -e`).
+- `wait "$group" || status=$?` ✔
+- `exit 64` — fine (EX_USAGE).
+- Any SC2046? no unquoted expansions except inside `[[ ]]` ✔.
+- `"$@"` ✔.
+- Variable `work` used in trap with single quotes ✔.
+
+One potential shellcheck warning: SC2064 is not triggered. SC2086 no.
+
+What about SC2154? no. SC2181? no.
+
+`(( $# > 1 ))` — shellcheck might warn SC2003? no (that's for expr).
+
+I think it's clean. One more: `printf 'usage: %s TIMEOUT CMD [ARG...]\n' "$0" >&2` ✔.
+
+Potential issue: `kill -TERM -- "-$group"` — shellcheck is fine.
+
+Another thought: should I `wait` for the tee processes before checking `-s`? Discussed. Fine.
+
+One more important consideration! `wait "$group" || status=$?` — if a trap fires during `wait`, bash runs the trap and the script exits inside the trap. ✔
+
+Also: what if the command spawns a background daemon that outlives it, keeping the log pipe open — then the watchdog's `kill -0 $group` fails (group leader dead) so no restart; we exit with the command's status while the tee is still copying. Fine.
+
+Finally: I should mention the interpretation/semantics in the answer briefly.
+
+Let me also double check `setsid "$@" > >(tee -a "$work/output")` — process substitution creates a fifo path like /dev/fd/63 on Linux. The child opens it for writing. ✔
+
+Potential deadlock: none.
+
+I'll also note that if `setsid` is unavailable, one can use `set -m`.
+
+Now write the answer: the script in a code block, plus a short bullet list mapping requirements to implementation, plus notes. Keep it concise.[End thinking]
+
+## The script
+
+```bash
+#!/usr/bin/env bash
+#
+# silence-guard -- TIMEOUT CMD [ARG...]
+#
+# Runs CMD, letting its stdout reach our stdout, its stderr our stderr and its
+# exit status become ours.  If CMD says nothing at all -- nothing on stdout and
+# nothing on stderr -- for TIMEOUT seconds, we send signal 15 to it and to
+# every process it started, and then run it again.  A HUP, INT or TERM sent to
+# us is passed to those processes as signal 15 too, and then we finish.
+
+set -u
+
+(( $# > 1 )) || { printf 'usage: %s TIMEOUT CMD [ARG...]\n' "$0" >&2; exit 64; }
+
+silence=$1
+shift
+
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' EXIT
+
+group=0   # process group holding the command we are waiting for
+
+hush() {  # signal 15 to the command and to every process it started
+  (( group )) && kill -TERM -- "-$group" 2>/dev/null
+  group=0
+  return 0
+}
+
+trap 'hush; exit 129' HUP
+trap 'hush; exit 130' INT
+trap 'hush; exit 143' TERM
+
+while :; do
+  : >"$work/output"   # anything showing up here means the command spoke
+  rm -f "$work/silent"
+
+  # setsid puts the command in a process group of its own, so signal 15
+  # reaches the command together with all of its children; tee relays both
+  # streams byte for byte and leaves a trace of them behind.
+  setsid "$@" > >(tee -a "$work/output") 2> >(tee -a "$work/output" >&2) &
+  group=$!
+
+  # Watchdog: still running and still silent after $silence seconds?  Start
+  # over from the top.
+  ( sleep "$silence"
+    if [[ ! -s $work/output ]] && kill -0 "$group" 2>/dev/null; then
+      : >"$work/silent"
+      kill -TERM -- "-$group" 2>/dev/null
+    fi ) &
+  watchdog=$!
+
+  status=0
+  wait "$group" || status=$?    # the command's status, signal included
+  kill "$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+
+  [[ -e $work/silent ]] || exit "$status"
+done
+```
+
+## How each requirement is met
+
+| Requirement | Where |
+|---|---|
+| timeout + command as arguments | `silence=$1; shift`, `"$@"` |
+| stdout → stdout, stderr → stderr, byte for byte | the two `tee` processes in `>(...)` |
+| success / failure with the command's error code | `wait "$group" \|\| status=$?` … `exit "$status"` (signal deaths come back as 128+n) |
+| restart when nothing is printed within the timeout | the watchdog: it fires only if the trace file `$work/output` is still empty and the command is still alive |
+| restart kills *all* subprocesses | `setsid` gives the command its own process/session group, so `kill -TERM -- "-$group"` hits the command and every descendant |
+| pass signal 15 on, then finish | `hush` used by the `HUP`/`INT`/`TERM` traps, which `exit` right after |
+| shellcheck clean, readable, tacit | quoted everywhere, no `eval`, arithmetic `(( ))` instead of `test`, one job per concern, comments only where the trick isn't self‑evident |
+
+**Notes**
+
+* Needs `bash`, `setsid` (util-linux), `tee`, `mktemp`.
+* The timeout is a *silence* timeout: the command may run as long as it likes once it has spoken, which is what "does not put anything to its stdout or stderr" asks for.
+* `setsid` does not fork when its caller is not a process group leader — which is always the case for a background child of a script — so `$!` is exactly the process group id used for signalling.
+

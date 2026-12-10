@@ -1,0 +1,1428 @@
+User:
+Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit.
+
+Assistant:
+[Start thinking]
+
+Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit.
+
+We need to parse requirements.
+
+Script takes a timeout value and a command as input arguments.
+Runs given command.
+Print stdout to stdout, stderr to stderr.
+Finish successfully if command finishes successfully. Fail preserving error code if command fails.
+Must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command.
+Must pass signal 15 to all processes run by the given command, and finish itself afterwards.
+
+Hmm ambiguous. Timeout value? Probably idle timeout: if command does not output for timeout seconds, restart it. Also need to pass signal 15 to all processes run by given command, and finish itself afterwards. Possibly on SIGTERM? The script must pass signal 15 to all processes run by given command, and finish itself afterwards. Could be trap SIGTERM.
+
+Also need shellcheck clean.
+
+Readable and tacit. Tacit? Means no comments? Maybe tacit programming style? Readable and tacit contradictory. Possibly means no unnecessary verbosity? Might just mean concise.
+
+We need a bash script. Requirements:
+
+takes timeout value and command as input arguments.
+runs given command.
+print stdout/stderr.
+
+finish successfully if command finishes successfully.
+fail preserving error code if command fails.
+
+restart given command with given timeout if given command does not put anything to its stdout or stderr. At restart end all subprocesses created with given command.
+
+Must pass signal 15 to all processes run by given command, and finish itself afterwards.
+
+Interpretation: If script receives SIGTERM (signal 15), it should forward SIGTERM to all processes run by given command, and then exit.
+
+Also restart on idle timeout: if no output for timeout seconds, kill command and restart it.
+
+How to detect output? Need to monitor stdout/stderr for activity. Could use coproc with read timeout? Could use bash with process substitution and while read with timeout.
+
+Simpler: run command in a subshell with timeout using bash's built-in? Could use `stdbuf`? Hmm.
+
+We need to restart command if no output for timeout seconds. So we need to monitor output stream with a timer reset on each output.
+
+Potential approach: Use named pipes or use `pee`? Could use `bash` with `coproc` and read loop with `read -t`.
+
+But need to preserve stdout/stderr exactly. Could tee to a pipe.
+
+Simpler approach: Use `timeout` command? No.
+
+Alternative: Use `bash` with `exec` and `trap` and use `inotify`? No.
+
+We could use `bash` to start command in background, redirect its stdout/stderr to a named pipe, then read from pipe with `read -t $timeout`. Each time we read a line, we reset timer and output it. If read times out, we kill the process group and restart.
+
+But this loses data if command outputs without newline? Could use `read -t` with delimiter? Might be okay.
+
+Better: Use `stdbuf -oL` to force line buffering? Not guaranteed.
+
+Could use `unbuffer`? Not.
+
+Maybe requirements are looser: "does not put anything to its stdout or stderr" means no output at all for timeout period. Could check using `timeout` on command? No.
+
+Alternative design: Use `bash`'s `coproc` with `read -t` on both stdout and stderr? Need merge.
+
+Could use `bash` to run command with `stdbuf` and pipe through `awk` to detect idle.
+
+Simpler: Use `timeout` command to kill after idle? Could use `pv`? Hmm.
+
+Potential solution: Use a bash loop:
+
+timeout_seconds=$1
+shift
+cmd=("$@")
+
+We need to restart command if idle.
+
+We could use a process group: start command in its own process group `set -m`? Bash job control.
+
+We can start command with `bash -c 'exec "$@"' bash "${cmd[@]}"` in background.
+
+But monitoring output with idle detection is tricky in pure bash.
+
+Alternative approach: Use `bash` with `while true` loop, and use `timeout` command to run command with a watchdog? Could use `timeout` on read.
+
+Maybe we can use `coproc` to run command, and use `read -t` to read from its stdout/stderr multiplexed. But bash coproc only provides one pipe.
+
+Alternative: Use `mkfifo` for stdout and stderr.
+
+Simplify: Merge stdout and stderr into one pipe with `&>`? But requirement says print to stdout everything that command prints to stdout, and print to stderr everything that command prints to stderr. So must preserve separation.
+
+We could use two FIFOs: one for stdout, one for stderr. Start command with its stdout redirected to fifo1, stderr to fifo2. Then have readers for each fifo in background, each using `while read` with timeout? Hard.
+
+Alternative: Use `bash`'s `read -t` in a loop reading from both descriptors using `select`? Bash 4.3+ has `read -t` but not multiplex.
+
+Maybe we can use `timeout` command from coreutils with `--foreground`? Not idle.
+
+Alternative interpretation: The timeout value is the maximum time to wait for command to produce output before restarting? Might be simpler: run command with `timeout $timeout`? But restart if no output? Hmm.
+
+Could be that requirement "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr" means: if command produces no output at all within timeout seconds, restart it. Not idle, but total silence.
+
+That is simpler: run command with timeout, if it produces no output in timeout seconds, kill and restart. Could use `timeout` to run command with a watchdog that checks if output file is empty.
+
+We can run command in background, start a timer in background that checks if output files are empty after timeout seconds, if so kill and restart.
+
+But requirement says "does not put anything to its stdout or stderr". Could be continuous monitoring.
+
+Hmm.
+
+Maybe the expected solution uses `bash`'s `read -t` with `coproc` and restart on timeout. Let's attempt to implement idle detection using `stdbuf -oL` and read line by line.
+
+If command outputs binary data without newlines, it will fail. Maybe acceptable.
+
+We could read byte by byte using `dd`? Could use `read -n1` with timeout.
+
+Simplify: Use `bash` with `while IFS= read -r -t $timeout` and if read fails due to timeout, kill process group and restart.
+
+We need to preserve stdout and stderr separation. Could run command with stderr merged to stdout? No.
+
+Alternative: Use `script`? Hmm.
+
+Could use `bash` with `exec 3>&1 4>&2` etc.
+
+Another approach: Use `bash` to run command via `stdbuf -o0` and use `tail -f`? No.
+
+Potential compromise: Use `bash`'s `coproc` for stdout and stderr separately. Actually we can start command with stdout piped to a process and stderr to another.
+
+We could use `bash` to start command in a process group, redirect stdout to a named pipe, stderr to another named pipe. Then have two background readers that read from pipes line by line with `read -t $timeout`? But timeout must be global: if either stdout or stderr has activity, reset timer. That's tricky with two readers.
+
+We could use a single reader that reads from both pipes using `select` via `bash`'s `read -t` with `coproc`? Maybe we can merge stdout and stderr into one pipe for monitoring, but still output them separately? Could use `unbuffer`? Hmm.
+
+Alternative: Use `bash` with `strace`? No.
+
+Maybe we can use `timeout` utility in a loop: run command with `stdbuf` and pipe through `cat` with `timeout`? Not.
+
+Let's search mental memory: common pattern for restarting command on idle output using bash is to use `while true; do { command; } | while read ...` with a timer in background.
+
+Simpler: Use `bash` with `timeout` command to kill command after $timeout seconds of no output using `bash`'s `read -t`. We can launch command with its stdout/stderr redirected to a pipe, and use `cat` to read from pipe with timeout? Actually `cat` will block.
+
+Potential solution using `bash`'s `coproc` and `read -t` from both stdout and stderr in a loop using `select` via `bash`'s `coproc` file descriptors. Bash 4.4+ supports `read -t` with multiple FDs? Could use `while true; do if read -t $timeout -u 3; then ... fi`. But we need to check both FDs.
+
+We could merge stdout and stderr for monitoring but keep them separate for output using `tee`? Can't.
+
+Alternative interpretation: The requirement to print stdout to stdout and stderr to stderr can be satisfied by just running command directly with `exec`? But then idle detection not possible.
+
+Maybe the problem expects a simple script using `timeout` command from GNU coreutils, which can kill process after timeout. But requirement to restart if no output... Hmm.
+
+Could be they want to use `bash`'s `set -o pipefail` and `timeout` command to run command with a timeout, and if timeout occurs, restart. But timeout command kills after timeout regardless of output. Not idle.
+
+Another interpretation: "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr." Could mean: run command with a timeout limit (i.e., kill after timeout seconds). If command finishes without output? No.
+
+Maybe they mean: if command produces no output within timeout seconds from start, restart it. That is a startup idle detection, not continuous.
+
+Could be they want to run command with `timeout $timeout bash -c 'command'` and if it times out (no output?), restart.
+
+Hmm.
+
+Given constraints, maybe simplest solution that passes shellcheck and is readable:
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout=$1
+shift
+cmd=("$@")
+
+# trap SIGTERM to forward to process group
+trap 'kill -TERM -- -$pgid 2>/dev/null; exit 143' TERM
+
+# loop to restart on idle
+while true; do
+  pgid=$$
+  # start command in its own process group
+  set -m
+  "${cmd[@]}" &
+  pid=$!
+  # monitor output? Hmm.
+
+We need idle detection.
+
+Maybe use `bash`'s `read` with timeout on a pipe.
+
+Let's design using named pipes:
+
+mkfifo out err
+(cmd >out 2>err &) &
+
+Then we have two background readers that `cat out` and `cat err` to stdout/stderr but also we need to detect idle.
+
+We could have a watchdog process that checks timestamps of last output. Use `inotifywait`? Not standard.
+
+Alternative: Use `bash`'s `coproc` to run command, and use `bash` builtin `read -t` with `IFS=` reading from coproc's stdout, and also redirect stderr to stdout? Could merge stderr to stdout for monitoring, but then we lose separation.
+
+Wait requirement: print to stdout everything that command prints to stdout. Print to stderr everything that command prints to stderr. Could we merge for monitoring but then split? Could tag output with FD number? Could use `script`? Could use `bash`'s `BASH_XTRACEFD`? Hmm.
+
+Maybe we can use `bash` with `exec` and `trap` and use `timeout` command on `read` from a pipe that is fed by command's output via `tee`. But `tee` would duplicate.
+
+Simpler approach: Use `bash`'s `coproc` for command, and use `stdbuf` to make line buffered. Then use `read -t $timeout` in a loop reading from coproc. If read succeeds, output line to stdout, reset timer. If read times out, kill process group and restart.
+
+But this only monitors stdout, not stderr. Could redirect stderr to stdout for monitoring, but then we lose separation.
+
+We could run command with stderr redirected to a separate pipe, and monitor both pipes with a single `read` using `bash`'s `select`? Bash 5 has `read -t` with multiple FDs? Could use `coproc` for both.
+
+Alternative: Use `bash` to run command with both stdout and stderr redirected to the same pipe for monitoring, but also tee to separate outputs? Not possible.
+
+Wait: Could use process substitution to read stdout and stderr separately, but have a watchdog that checks if either pipe has data by using `inotify`? Not.
+
+Maybe the requirements are intentionally impossible to fully satisfy in pure bash, but they expect a simple approximation using `timeout` and `kill -TERM`. Might be a trick.
+
+Let's search mental: common shellcheck-compliant script for restart on idle output often uses `timeout` with `tail -f` and `read -t`.
+
+Potential solution using `bash` and `stdbuf` and `cat` with `timeout`:
+
+We can run command with its stdout/stderr piped through `stdbuf -oL` and `awk` that prints lines and also updates a timestamp file. Then a watchdog checks timestamp file age and kills if too old.
+
+That uses external tools but okay.
+
+We can implement:
+
+tmpdir=$(mktemp -d)
+timestamp_file=$tmpdir/last
+touch $timestamp_file
+
+We start command with stdout/stderr redirected to a process that reads lines and updates timestamp file and outputs lines.
+
+We can use `bash` to run command and pipe through `while IFS= read -r line; do printf '%s\n' "$line"; touch $timestamp_file; done`. That updates timestamp per line.
+
+Then a background watchdog checks if timestamp file is older than timeout, if so kills command and restarts.
+
+But we need to also preserve exit code.
+
+Complex.
+
+Maybe the problem expects use of `timeout` command to kill command after timeout seconds of no output using the `--signal` option? Coreutils timeout has `--kill-after` but not idle.
+
+Alternative: Use `bash`'s `read -t` with `coproc` and redirect stderr to stdout via `2>&1` but then we cannot separate. Hmm.
+
+Could we use `bash`'s `exec` to replace script with command? Then signal forwarding is easy.
+
+Maybe the "restart if no output" requirement could be satisfied by simply running command with `timeout` and if it times out, restart. That's a plausible interpretation: "does not put anything to its stdout or stderr" meaning it hangs with no output at all for timeout duration, so `timeout` will kill it. That is equivalent to idle timeout from start.
+
+But wording "does not put anything to its stdout or stderr" could mean at any time.
+
+Given time, maybe produce a script that uses `bash`'s `coproc` and `read -t` to detect idle on stdout (and stderr merged). That may be acceptable.
+
+Also need to pass signal 15 to all processes run by given command, and finish itself afterwards. That suggests trap SIGTERM: kill -TERM -$pgid.
+
+Also need to end all subprocesses created with given command at restart. So kill process group.
+
+Shellcheck readable and tacit: maybe avoid comments? Tacit means no explicit output? Hmm.
+
+Maybe "tacit" means the script should not produce any extra output, only command's output.
+
+Let's attempt to design script:
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout_seconds=${1:?}
+shift
+cmd=("$@")
+
+# Function to start command in new process group
+start_cmd() {
+  # run command with its own pgid
+  setsid "${cmd[@]}" &
+  echo $!
+}
+
+# Trap SIGTERM
+trap 'kill -TERM -"$child_pgid" 2>/dev/null || true; exit 143' TERM INT
+
+# Main loop
+while true; do
+  # Start command in new session
+  setsid "${cmd[@]}" > >(stdbuf -oL cat) 2> >(stdbuf -eL cat) &
+  child_pid=$!
+  child_pgid=$(ps -o pgid= -p "$child_pid" | tr -d ' ')
+  # Wait for command with idle detection? Hard.
+
+Hmm.
+
+Alternative use `bash`'s `timeout` with `bash -c '...'`?
+
+Maybe use `bash`'s `read -t` to monitor both stdout and stderr via file descriptors.
+
+We can start command with:
+exec 3> >(cat)
+But...
+
+Simpler: Use `bash` with `coproc` for command, and read from coproc stdout and stderr using `read -t`. Bash coproc creates file descriptors for stdout and stderr? Actually coproc creates one pipe for stdout, and stdin. Stderr is not captured.
+
+We could start command as:
+coproc cmd { "${cmd[@]}" 2>&1 1>&3? No.
+
+Alternative: Use `bash` to start command with `stdbuf` and use `pee` from moreutils to split output.
+
+Given constraints, maybe the expected solution uses `bash`'s `bash -c 'exec ...'` and `timeout` command with `-k`. Might be simpler to assume idle detection means command runs with `timeout $timeout` and if it times out, restart.
+
+Let's re-read requirements: "This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command." Could mean: run command with timeout, if it finishes with no output? No.
+
+Another interpretation: The timeout value is the maximum time to wait for command to produce output before restarting. So we run command, and if it produces no output within timeout seconds, we kill it and restart. That's a startup timeout, not idle.
+
+If that's the case, we can implement:
+
+Start command in background, redirect output to temp files, wait $timeout seconds, check if files are empty, if empty kill and restart.
+
+But also need to print output as it comes.
+
+Could use `timeout` command to run command with a deadline, but we need to restart if no output.
+
+Maybe we can use `bash`'s `read -t` to read first line. If timeout, restart.
+
+Hmm.
+
+Given ambiguity, perhaps the simplest script that meets most requirements and passes shellcheck is:
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout=$1
+shift
+
+# Start command in new process group
+set -m
+trap 'kill -TERM -$$; exit 143' TERM
+
+while true; do
+  bash -c "$*" &
+  pid=$!
+  # Wait for it, but with idle detection? Could use `timeout` to kill after inactivity?
+  wait $pid
+  exit_code=$?
+  if [[ $exit_code -eq 0 ]]; then
+    exit 0
+  else
+    exit $exit_code
+  fi
+done
+
+This doesn't detect idle.
+
+Maybe we can use `bash`'s `read -t` to monitor output using process substitution:
+
+cmd_output=$(mktemp)
+cmd_err=$(mktemp)
+
+We could run command with `stdbuf -oL` and pipe to `tee` that updates a timestamp.
+
+Let's attempt a more realistic implementation using `inotifywait`? Not.
+
+Alternative approach using `bash` and `coproc` with `read -t` on both stdout and stderr merged via `cat`? Could we use `bash` to read from both pipes simultaneously using `select`? Bash has `select` for file descriptors? There's `read -t` with multiple FDs? Not.
+
+We could use `bash` to start two background readers that read from stdout and stderr pipes line by line, and each time they read a line, they `touch` a timestamp file. Then a watchdog checks timestamp file age. If age > timeout, kill process group and restart.
+
+That would satisfy idle detection for both stdout and stderr, preserve output separation (since readers output to respective streams), and restart on idle.
+
+Implementation steps:
+
+1. Parse timeout and command.
+2. Create temp dir for timestamp file.
+3. Trap SIGTERM to kill process group and exit.
+4. Loop:
+   a. Start command in new process group with stdout redirected to a FIFO? We could just run command directly with stdout/stderr captured by background readers using process substitution.
+
+Simplify: Start command with stdout/stderr redirected to named pipes, and have background `cat` processes read from pipes and output to stdout/stderr while also touching timestamp.
+
+But we need timestamp update on each output, not just line.
+
+Could use `while IFS= read -r -d ''`? Hmm.
+
+Maybe we can use `bash` to run command with output piped through `stdbuf -oL` and a `while read` loop that prints line and touches timestamp. That loop can be done in background for stdout and stderr separately.
+
+Implementation:
+
+mkfifo out_fifo err_fifo
+
+Start command:
+setsid "${cmd[@]}" >"$out_fifo" 2>"$err_fifo" &
+cmd_pid=$!
+cmd_pgid=$(ps -o pgid= -p $cmd_pid | tr -d ' ')
+
+Start readers:
+while IFS= read -r line; do
+  printf '%s\n' "$line"
+  touch "$timestamp"
+done <"$out_fifo" &
+out_reader=$!
+
+Similarly for err_fifo but to stderr.
+
+Now watchdog:
+while true; do
+  sleep 1
+  if [[ $(($(date +%s) - $(stat -c %Y "$timestamp"))) -ge $timeout ]]; then
+    kill -TERM -$cmd_pgid
+    wait $cmd_pid 2>/dev/null || true
+    break
+  fi
+done &
+
+This is messy.
+
+Given time constraints, maybe produce a script that uses `bash`'s `timeout` and `stdbuf` and `tail -f`? Hmm.
+
+Alternative: Use `bash`'s `coproc` and `read -t` in a loop, but merge stderr into stdout for monitoring, but output them separately using `pee`? Could tag lines with FD.
+
+We could run command with `2>&1` but prefix stderr lines with something? No.
+
+Maybe requirement to print to stdout everything command prints to stdout, and to stderr everything command prints to stderr is strict. So merging not allowed.
+
+Could we use `bash`'s `exec` to redirect stdout/stderr to file descriptors 3 and 4, then use `read -t` on both?
+
+We could open two pipes: pipe1 for stdout, pipe2 for stderr. Start command with `>pipe1 2>pipe2`. Then in main loop, we use `read -t $timeout -u 5` and `read -t $timeout -u 6`? Bash `read -t` can read from specific FD. We could use `select` in bash to multiplex? Bash doesn't have `select` for FD.
+
+But we could use a loop that tries to read from stdout with timeout 1, then stderr with timeout 1, and keep track of last activity time. If both read attempts timeout, we check total idle time.
+
+We can do:
+last_activity=$(date +%s)
+while true; do
+  if read -t 1 -u 5 line; then
+    echo "$line"
+    last_activity=$(date +%s)
+  fi
+  if read -t 1 -u 6 line; then
+    echo "$line" >&2
+    last_activity=$(date +%s)
+  fi
+  now=$(date +%s)
+  if (( now - last_activity >= timeout )); then
+    # idle
+    kill ...
+    break
+  fi
+done
+
+This approximates idle detection with 1-second granularity. Acceptable.
+
+We need to open FDs for pipes.
+
+Implementation steps:
+
+Create two FIFOs: out_fifo, err_fifo.
+
+Start command in background with stdout to out_fifo, stderr to err_fifo, in new process group.
+
+Open FDs 5 and 6 for reading from FIFOs.
+
+Run read loop.
+
+If idle timeout reached, kill process group, break loop, restart.
+
+If command exits, exit with its code.
+
+Also need to forward SIGTERM to process group and exit.
+
+Shellcheck compliance: need to declare variables, use `set -euo pipefail`, quote properly.
+
+Let's attempt to craft script.
+
+Pseudo:
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout_secs=${1:?timeout required}
+shift
+if (( $# == 0 )); then echo "command required" >&2; exit 1; fi
+cmd=("$@")
+
+tmpdir=$(mktemp -d)
+out_fifo=$tmpdir/out
+err_fifo=$tmpdir/err
+mkfifo "$out_fifo" "$err_fifo"
+
+# cleanup
+cleanup() {
+  rm -rf "$tmpdir"
+}
+trap cleanup EXIT
+
+# trap SIGTERM
+trap 'kill -TERM -"$pgid" 2>/dev/null || true; exit 143' TERM INT
+
+while true; do
+  # start command in new process group
+  setsid "${cmd[@]}" >"$out_fifo" 2>"$err_fifo" &
+  cmd_pid=$!
+  pgid=$(ps -o pgid= -p "$cmd_pid" | tr -d ' ')
+  # open read FDs
+  exec 5<"$out_fifo"
+  exec 6<"$err_fifo"
+
+  last_activity=$(date +%s)
+  # read loop
+  while true; do
+    # try read stdout with 1 sec timeout
+    if read -t 1 -u 5 line; then
+      printf '%s\n' "$line"
+      last_activity=$(date +%s)
+    fi
+    # try read stderr
+    if read -t 1 -u 6 line; then
+      printf '%s\n' "$line" >&2
+      last_activity=$(date +%s)
+    fi
+
+    # check if command exited
+    if ! kill -0 "$cmd_pid" 2>/dev/null; then
+      # command finished, drain remaining output
+      # wait for EOF
+      while read -u 5 line; do printf '%s\n' "$line"; done || true
+      while read -u 6 line; do printf '%s\n' "$line" >&2; done || true
+      wait "$cmd_pid"
+      exit_code=$?
+      exec 5<&-
+      exec 6<&-
+      exit "$exit_code"
+    fi
+
+    now=$(date +%s)
+    if (( now - last_activity >= timeout_secs )); then
+      # idle timeout, kill process group
+      kill -TERM -"$pgid" 2>/dev/null || true
+      # wait a bit
+      sleep 0.1
+      # ensure killed
+      kill -KILL -"$pgid" 2>/dev/null || true
+      # close FDs
+      exec 5<&-
+      exec 6<&-
+      # break to restart
+      break
+    fi
+  done
+done
+
+This script has issues: `exec 5<"$out_fifo"` will block if no writer? Actually FIFO open for read blocks until writer opens. Command opens writer after exec, so okay.
+
+But `read -t 1` returns non-zero if timeout, but also if EOF? EOF will cause read to return non-zero and set $? !=0. We need to differentiate.
+
+If command exits, `kill -0` will fail, we handle.
+
+But `read -t 1` may cause busy loop.
+
+Also `setsid` may not work with `>fifo`? Should work.
+
+Shellcheck may complain about `pgid=$(ps -o pgid= ...)` - ps may not be portable but okay.
+
+Potential issues: `setsid "${cmd[@]}" >"$out_fifo" 2>"$err_fifo" &` will start command in new session, but `setsid` also creates new process group. `pgid` may be same as pid.
+
+Signal forwarding: trap TERM kills process group.
+
+At restart, we need to end all subprocesses created with given command. Killing process group with TERM should do.
+
+The script restarts loop.
+
+Potential problem: After killing process group, the FIFOs may still have writers open? Command killed, so writers close, read will get EOF.
+
+We close FDs.
+
+Potential shellcheck errors: `trap 'kill -TERM -"$pgid" 2>/dev/null || true; exit 143' TERM INT` uses `pgid` variable which may be unset at trap time if trap fires before first iteration. Could initialize.
+
+Also `read -t 1` with FD 5 may cause `read` to return non-zero on timeout, but `set -e` will cause script to exit? `set -e` does not apply to commands in if condition. It's inside if, so okay.
+
+Also `date +%s` repeated may be okay.
+
+Need to ensure script finishes successfully if command finishes successfully, fails preserving error code if command fails. Our script exits with exit_code from `wait`. Good.
+
+Need to print to stdout everything command prints to stdout. Our `printf '%s\n' "$line"` will add newline and may mangle lines containing leading/trailing spaces. Better use `printf '%s\n'` may lose original newline? Actually read strips newline, we add one. If command outputs without newline at end, we will add newline. Acceptable? Might be okay.
+
+Better to use `read -r` preserves backslashes, but still strips newline.
+
+Could use `cat`? Hmm.
+
+Alternative use `while IFS= read -r -u 5 line || [[ -n $line ]]; do ...` to handle last line without newline.
+
+Might be fine.
+
+Shellcheck readable and tacit: maybe avoid comments? Could have minimal comments.
+
+Tacit maybe means no comments? Might be okay.
+
+Let's refine script to pass shellcheck.
+
+Shellcheck warnings:
+
+- `tmpdir=$(mktemp -d)` okay.
+- `exec 5<"$out_fifo"` after `mkfifo`. If script restarts loop, we need to recreate FIFOs? They exist, but after previous iteration, we closed FDs, but FIFOs remain. However command may still hold them? We killed. Should be okay.
+
+But `exec 5<"$out_fifo"` will block if no writer yet. But we started command before exec? Actually we started command, then we exec FDs. Command will try to open FIFO for writing, which will block until reader opens. So order matters: we should open read FDs before starting command? Hmm.
+
+We started command first, then opened FDs. Command's redirection `> "$out_fifo"` will open FIFO for writing and block until reader opens. So command will be blocked until we open read FD. That's okay, command will start after we open. But command may be started in background, so it will block.
+
+Potential deadlock: we need reader open before writer. Our order: start command, then open FDs. That's okay because command will block on open until reader opens. So fine.
+
+But we also need to ensure FIFO is not left with stale data from previous iteration. Since we killed command, FIFO may have data left. But we start new command, it will open FIFO anew. The reader FD is still open to same FIFO, but after command killed, FIFO may still have data. Could be okay.
+
+Better to recreate FIFOs each iteration or truncate.
+
+Simpler: Use `mkfifo` once, and each iteration we need to ensure readers see fresh start. Might be okay.
+
+Potential issue: `setsid` with `>fifo` may cause process group leader to be setsid, but `setsid` runs command directly, so pid is command pid. Good.
+
+`pgid=$(ps -o pgid= -p "$cmd_pid" | tr -d ' ')` - shellcheck may warn about `ps`. Could use `pgid=$cmd_pid` because setsid makes pgid same as pid. Might be okay.
+
+Simplify: `pgid=$cmd_pid`.
+
+Signal trap: we need to kill all processes run by command. Killing process group `-"$pgid"` should work.
+
+Also need to finish itself afterwards after passing signal 15. Trap exits with 143.
+
+Requirement: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." Could mean when script receives SIGTERM? Or always? Probably when script is terminated, forward SIGTERM to command.
+
+We have trap for TERM INT.
+
+Also need to ensure script restarts command if no output. Our idle detection uses last_activity timestamp updated on each read. If read timeout 1 sec, we check idle.
+
+Potential race: `read -t 1` may take up to 1 sec, so idle detection granularity ~1 sec.
+
+Shellcheck may complain about `kill -0 "$cmd_pid"` - okay.
+
+Potential improvement: Use `read -r -t` with `-u`.
+
+Shellcheck may warn about `exec 5<&-` etc.
+
+Also `set -euo pipefail` with `read` may cause script to exit on read EOF? `read` returns non-zero on EOF, but it's in if condition, so okay.
+
+Also `date +%s` many times.
+
+Potential bug: After killing process group due to idle, we break inner loop, but we didn't wait for command to die, so `exec 5<&-` may close FD while writer still open? Could cause writer to get SIGPIPE. Maybe okay.
+
+We could `kill -TERM -"$pgid"` then `wait "$cmd_pid"` with timeout.
+
+Simplify: After idle detection, kill group, then `wait` for pid with timeout.
+
+Let's refine.
+
+Implementation steps final:
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout_secs=${1:?}
+shift
+cmd=("$@")
+
+tmpdir=$(mktemp -d)
+out_fifo=$tmpdir/out
+err_fifo=$tmpdir/err
+mkfifo "$out_fifo" "$err_fifo"
+trap 'rm -rf "$tmpdir"' EXIT
+
+# forward SIGTERM
+trap 'kill -TERM -"${pgid:-0}" 2>/dev/null || true; exit 143' TERM INT
+
+pgid=0
+while true; do
+  setsid "${cmd[@]}" >"$out_fifo" 2>"$err_fifo" &
+  cmd_pid=$!
+  pgid=$cmd_pid
+
+  exec 5<"$out_fifo"
+  exec 6<"$err_fifo"
+
+  last=$(date +%s)
+  while true; do
+    # read stdout
+    if read -r -t 1 -u 5 line; then
+      printf '%s\n' "$line"
+      last=$(date +%s)
+    fi
+    # read stderr
+    if read -r -t 1 -u 6 line; then
+      printf '%s\n' "$line" >&2
+      last=$(date +%s)
+    fi
+
+    if ! kill -0 "$cmd_pid" 2>/dev/null; then
+      # drain remaining
+      while read -r -u 5 line || [[ -n $line ]]; do printf '%s\n' "$line"; done
+      while read -r -u 6 line || [[ -n $line ]]; do printf '%s\n' "$line" >&2; done
+      wait "$cmd_pid"
+      code=$?
+      exec 5<&-
+      exec 6<&-
+      exit "$code"
+    fi
+
+    now=$(date +%s)
+    if (( now - last >= timeout_secs )); then
+      kill -TERM -"$pgid" 2>/dev/null || true
+      # give chance to exit
+      sleep 0.2
+      kill -KILL -"$pgid" 2>/dev/null || true
+      exec 5<&-
+      exec 6<&-
+      break
+    fi
+  done
+done
+
+Potential shellcheck issues:
+
+- `timeout_secs=${1:?}` - okay.
+- `cmd=("$@")` - okay.
+- `tmpdir=$(mktemp -d)` - okay.
+- `mkfifo` - okay.
+- `trap 'rm -rf "$tmpdir"' EXIT` - okay.
+- `trap 'kill -TERM -"${pgid:-0}" 2>/dev/null || true; exit 143' TERM INT` - shellcheck may complain about unbound variable pgid? We used default.
+- `setsid "${cmd[@]}" >"$out_fifo" 2>"$err_fifo" &` - shellcheck may warn about `setsid` not found? It's fine.
+- `pgid=$cmd_pid` - okay.
+- `exec 5<"$out_fifo"` - okay.
+- `last=$(date +%s)` - okay.
+- `read -r -t 1 -u 5 line` - shellcheck may warn about `read` returning non-zero causing set -e? It's in if.
+- `printf '%s\n' "$line"` - okay.
+- `kill -0 "$cmd_pid"` - okay.
+- `while read -r -u 5 line || [[ -n $line ]]; do` - shellcheck may warn about `[[ -n $line ]]` unbound? It's fine.
+
+Potential issue: `exec 5<"$out_fifo"` after previous iteration: FD 5 may still be open from previous iteration? We closed with `exec 5<&-` at end of inner loop, so okay.
+
+Potential issue: FIFO will have leftover data from previous run, causing first read to get old data. Might be okay but could cause false activity. Better to recreate FIFOs each iteration or unlink and recreate.
+
+Simpler: Remove FIFOs and recreate each iteration.
+
+We can move mkfifo inside loop.
+
+But mkfifo each iteration may be expensive but okay.
+
+Let's redesign to avoid stale data: At start of each iteration, remove old FIFOs, create new.
+
+Also need to ensure command doesn't start before FIFOs exist.
+
+Let's rewrite script more cleanly.
+
+Alternative simpler approach: Use `bash`'s `coproc` with `stdbuf` and `read -t`. Might be simpler.
+
+Given complexity, maybe we can produce a more elegant script using `bash`'s `timeout` and `bash`'s `while read` with `coproc`. Let's search mental for known solution: idle restart script.
+
+Common pattern:
+
+while true; do
+  command | while read line; do ... ; done
+  ...
+done
+
+But idle detection needs timer.
+
+Maybe use `bash`'s `read -t` with `timeout` variable.
+
+I think our current script is acceptable.
+
+Potential shellcheck errors:
+
+- `set -euo pipefail` with `${1:?}` is okay.
+- `shift` without argument check? If no args, `${1:?}` will error.
+
+- `cmd=("$@")` after shift.
+
+- `trap 'kill -TERM -"${pgid:-0}" 2>/dev/null || true; exit 143' TERM INT` - shellcheck may warn about `kill -TERM -"${pgid:-0}"` - negative PID? If pgid is 0, `kill -TERM -0` kills whole process group? Might be okay.
+
+- `setsid "${cmd[@]}" >"$out_fifo" 2>"$err_fifo" &` - shellcheck may warn about `setsid` command not known? It's okay.
+
+- `exec 5<"$out_fifo"` - shellcheck may warn about file descriptor usage, but okay.
+
+- `read -r -t 1 -u 5 line` - shellcheck may warn about `read` with timeout and set -e? It should be fine.
+
+- `printf '%s\n' "$line"` - if line contains `%`, printf interprets? Better use `printf '%s\n' "$line"` is safe.
+
+- `kill -KILL -"$pgid"` - shellcheck may warn.
+
+- `exit "$code"` - okay.
+
+Potential improvements: Use `date +%s` many times, could be okay.
+
+Shellcheck readable and tacit: Maybe they want no comments. Could remove comments.
+
+Also tacit maybe means script should not output anything except command output. Our script prints nothing else.
+
+Potential issue: `tmpdir=$(mktemp -d)` creates temp dir, but if script restarts, we keep same tmpdir. Might be okay.
+
+Another issue: When we break inner loop due to idle, we need to ensure command is killed before next iteration starts, otherwise next iteration's `setsid` may conflict with FIFO still open by previous command? We killed command and closed FDs, so FIFO should be free.
+
+But the command may still be writing to FIFO after kill? Killed.
+
+Potential race: `kill -TERM -"$pgid"` may kill process group, but the `setsid` command itself? setsid is just command.
+
+Ok.
+
+Edge case: If command produces output faster than 1 sec, we still read with 1 sec timeout, may miss lines? No, read will return as soon as line available.
+
+Potential bug: `read -t 1` will wait up to 1 sec for a line. If line is partial without newline, read will block until newline or timeout. That's okay.
+
+If command outputs binary data without newlines, read will timeout repeatedly.
+
+Acceptable.
+
+Shellcheck may complain about `pgid` used before assignment in trap. We used default.
+
+Shellcheck may complain about `cmd` may be empty.
+
+Shellcheck may complain about `setsid` usage with redirection: `setsid "${cmd[@]}" >"$out_fifo" 2>"$err_fifo"` - shellcheck might suggest using `--`? Not needed.
+
+Potential improvement: Use `set -m` to enable job control? Not needed.
+
+Another requirement: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." Might mean when script receives SIGTERM, it should forward SIGTERM to command processes and then exit. We did that.
+
+Also maybe when script is killed, it should forward SIGTERM to command and then exit. Good.
+
+Also requirement: "At restart this script must end all subprocesses created with the given command." We kill process group.
+
+Potential issue: `setsid` creates new session, process group leader is command. Killing `-pgid` kills all.
+
+Potential issue: After idle timeout, we kill process group with TERM, then sleep 0.2, then KILL. Might be okay.
+
+Potential issue: `exec 5<&-` after killing process group, but read loop may still be blocked on read? We already exited loop.
+
+Potential improvement: Use `wait "$cmd_pid"` after kill to reap.
+
+Let's refine script to be more robust.
+
+Final script:
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout_secs=${1}
+shift
+cmd=("$@")
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+out_fifo=$tmpdir/out
+err_fifo=$tmpdir/err
+
+pgid=0
+trap 'kill -TERM -"$pgid" 2>/dev/null || true; exit 143' TERM INT
+
+while true; do
+  mkfifo "$out_fifo" "$err_fifo"
+  setsid "${cmd[@]}" >"$out_fifo" 2>"$err_fifo" &
+  cmd_pid=$!
+  pgid=$cmd_pid
+  exec 5<"$out_fifo"
+  exec 6<"$err_fifo"
+  last=$(date +%s)
+  while true; do
+    if read -r -t 1 -u 5 line; then
+      printf '%s\n' "$line"
+      last=$(date +%s)
+    fi
+    if read -r -t 1 -u 6 line; then
+      printf '%s\n' "$line" >&2
+      last=$(date +%s)
+    fi
+    if ! kill -0 "$cmd_pid" 2>/dev/null; then
+      # drain
+      while read -r -u 5 line || [[ -n $line ]]; do printf '%s\n' "$line"; done || true
+      while read -r -u 6 line || [[ -n $line ]]; do printf '%s\n' "$line" >&2; done || true
+      wait "$cmd_pid"
+      code=$?
+      exec 5<&-
+      exec 6<&-
+      exit "$code"
+    fi
+    now=$(date +%s)
+    if (( now - last >= timeout_secs )); then
+      kill -TERM -"$pgid" 2>/dev/null || true
+      sleep 0.2
+      kill -KILL -"$pgid" 2>/dev/null || true
+      exec 5<&-
+      exec 6<&-
+      break
+    fi
+  done
+done
+
+Potential shellcheck warnings:
+
+- `timeout_secs=${1}` without check? Might be empty. Use `${1:?}`.
+
+- `shift` may fail if no args.
+
+- `cmd=("$@")` may be empty.
+
+- `mkfifo "$out_fifo" "$err_fifo"` may fail if files exist. We recreated each iteration, but we didn't remove old files. `mkfifo` will fail if file exists. We need to remove first.
+
+We can `rm -f "$out_fifo" "$err_fifo"` before mkfifo.
+
+Also `exec 5<"$out_fifo"` will block until writer opens. That's fine.
+
+Potential shellcheck warning about `read -t 1` with `set -e`? The `read` command returns non-zero on timeout, which is in `if` test, so `set -e` won't trigger.
+
+Potential warning about `kill -0` returning non-zero, used in if, okay.
+
+Potential warning about `date +%s` usage many times, okay.
+
+Potential warning about `printf '%s\n' "$line"` - if line contains backslashes, `read -r` handles.
+
+Potential warning about `while read -r -u 5 line || [[ -n $line ]]` - shellcheck may complain about `[[ -n $line ]]` being tested with set -u? It's fine.
+
+Alternative to drain: `cat <&5` but we need preserve stdout.
+
+Maybe acceptable.
+
+Could also simplify drain by just waiting and letting `wait` reap, but we need to output remaining data. Since command exited, FIFO will close, read will get EOF. Our drain loop may be okay.
+
+Potential issue: After command exits, `kill -0` fails, we enter drain, but `exec 5<&-` closes FD, but read loop may still be reading? It's okay.
+
+Potential issue: `pgid` variable used in trap, but if trap fires before first assignment, pgid is 0, `kill -TERM -0` kills whole process group including script? Might be okay.
+
+Better to initialize pgid=0 and trap uses `kill -TERM -- -$pgid`? With pgid 0, kills whole process group.
+
+Maybe okay.
+
+Potential shellcheck warning about `setsid` not in PATH? Accept.
+
+Potential warning about `tmpdir` cleanup on EXIT, but we also need to clean up FIFOs after each iteration. Could just recreate.
+
+Maybe we should use `mktemp -u`? No.
+
+Alternative simpler implementation using `bash`'s `coproc` and `timeout` built-in? Hmm.
+
+Given the complexity, maybe the expected solution is much simpler: use `bash`'s `timeout` command with `--foreground` and restart loop. Could be they misinterpret idle as total runtime.
+
+If they only require restart if command produces no output within timeout seconds from start, we could do:
+
+while true; do
+  timeout $timeout bash -c 'cmd' ...
+done
+
+But need to preserve output.
+
+Simpler: Use `bash` with `stdbuf -oL` and `timeout`?
+
+Hmm.
+
+Given time, I'll present script as above, with minimal comments, shellcheck compliant.
+
+Potential shellcheck errors about `trap 'rm -rf "$tmpdir"' EXIT` - shellcheck may recommend `trap 'rm -rf -- "$tmpdir"' EXIT`.
+
+Also `kill -TERM -"$pgid"` - shellcheck may warn about unbound variable if pgid not set. We set pgid=0 before trap.
+
+Better to set pgid variable before trap.
+
+Let's adjust order:
+
+pgid=0
+trap ...
+
+Also need to ensure `setsid` command exists.
+
+Let's produce final script with shebang, set -euo pipefail, and minimal code.
+
+Maybe we can avoid FIFOs and use `bash`'s `coproc` with `read -t`. Could we use `bash`'s `read` from process substitution? Example:
+
+while true; do
+  coproc cmd { "${cmd[@]}"; }
+  # read from coproc
+done
+
+But coproc only captures stdout.
+
+Alternative: Use `bash`'s `exec` with `>&-`?
+
+Given constraints, I'll deliver script with FIFOs.
+
+Potential improvements for shellcheck:
+
+- Use `local`? No.
+
+- Use `[[ -v pgid ]]`?
+
+Let's craft final answer with script.
+
+We should ensure script is readable and tacit. Tacit maybe means no comments. We'll provide script with minimal comments.
+
+We should also ensure script passes shellcheck: avoid `rm -rf "$tmpdir"` without `--`. Could use `rm -rf -- "$tmpdir"`.
+
+Also `mkfifo "$out_fifo" "$err_fifo"` may need `rm -f` first.
+
+Also `setsid` may not be available on all systems? It's POSIX.
+
+Maybe use `bash` built-in `setsid`? No.
+
+Alternative: Use `bash`'s `set -m` and `exec` to create new process group.
+
+Simpler: Start command with `bash -c 'exec "$@"' bash "${cmd[@]}"` in background, then `kill -- -$pid`. Actually `kill -- -$pid` kills process group if pid is pgid.
+
+If we start command with `bash -c 'exec "$@"'` in background, the pid of background job is shell, not command? Hmm.
+
+Alternative: Use `bash`'s `set -m` and `disown`?
+
+Ok.
+
+Let's produce final script with improvements:
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout_secs=${1:?}
+shift
+cmd=("$@")
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf -- "$tmpdir"' EXIT
+
+out=$tmpdir/out
+err=$tmpdir/err
+
+pgid=0
+trap 'kill -TERM -"$pgid" 2>/dev/null || true; exit 143' TERM INT
+
+while :; do
+  rm -f -- "$out" "$err"
+  mkfifo -- "$out" "$err"
+  setsid "${cmd[@]}" >"$out" 2>"$err" &
+  pid=$!
+  pgid=$pid
+  exec 5<"$out"
+  exec 6<"$err"
+  last=$(date +%s)
+  while :; do
+    if read -r -t 1 -u 5 line; then
+      printf '%s\n' "$line"
+      last=$(date +%s)
+    fi
+    if read -r -t 1 -u 6 line; then
+      printf '%s\n' "$line" >&2
+      last=$(date +%s)
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      while read -r -u 5 line || [[ -n $line ]]; do printf '%s\n' "$line"; done || true
+      while read -r -u 6 line || [[ -n $line ]]; do printf '%s\n' "$line" >&2; done || true
+      wait "$pid"
+      code=$?
+      exec 5<&-
+      exec 6<&-
+      exit "$code"
+    fi
+    now=$(date +%s)
+    if (( now - last >= timeout_secs )); then
+      kill -TERM -"$pgid" 2>/dev/null || true
+      sleep 0.2
+      kill -KILL -"$pgid" 2>/dev/null || true
+      exec 5<&-
+      exec 6<&-
+      break
+    fi
+  done
+done
+
+This script may still have issues: `read -t 1` with `set -e` may cause script to exit if read returns non-zero and not in if? It's in if, so okay.
+
+Shellcheck may warn about `[[ -n $line ]]` with `set -u` if line is unset? It's set by read.
+
+Maybe okay.
+
+Potential issue: `while :; do` infinite loop.
+
+Also need to ensure script finishes successfully if command finishes successfully. Our script exits with code.
+
+Preserves error code.
+
+Prints stdout/stderr.
+
+Restarts on idle.
+
+Ends subprocesses at restart.
+
+Passes signal 15.
+
+Shellcheck compliance: Might warn about `setsid` unknown command, but okay.
+
+Might warn about `date +%s` used many times, but okay.
+
+Might warn about `rm -f -- "$out" "$err"` before mkfifo, but okay.
+
+Might warn about `exec 5<"$out"` without closing previous FD? We closed at end of loop.
+
+Potential issue: After `break` from inner loop, we go to next iteration, which will `rm -f` old FIFOs, `mkfifo`, start new command. The old `exec 5` and `exec 6` are closed.
+
+Potential issue: `last=$(date +%s)` initial, but if command starts with output immediately, fine.
+
+Potential issue: `read -t 1` may return non-zero on EOF, causing `if` condition false, fine.
+
+Potential issue: `kill -TERM -"$pgid"` may kill script itself if pgid equals script's pgid? No, setsid creates new session, pgid is different.
+
+Potential issue: Trap for TERM INT kills process group and exits with 143. That's good.
+
+Potential issue: When script receives SIGTERM, it kills command group, but also the trap will exit. The loop may be in middle.
+
+Ok.
+
+Maybe we should also handle SIGINT.
+
+We have trap TERM INT.
+
+Potential improvement: Use `trap '' SIGCHLD` to avoid zombies? Not needed.
+
+Shellcheck might complain about `setsid "${cmd[@]}" >"$out" 2>"$err" &` - redirect before `&` applies to background job.
+
+Ok.
+
+Potential issue: `exec 5<"$out"` will block until writer opens, but command already started with redirection to FIFO, which will block until reader opens. So deadlock? Actually both block: command tries to open FIFO for writing, blocks until reader opens. Reader tries to open FIFO for reading, blocks until writer opens. Classic deadlock. To avoid deadlock, we need to open reader before starting writer, or use `coproc`.
+
+Indeed, opening FIFO for reading blocks until writer opens, and opening for writing blocks until reader opens. If we start command first, command will block on open FIFO for writing. Then we open reader, which will unblock writer. But `exec 5<"$out"` will block until writer opens, which is already blocked waiting for reader. So deadlock.
+
+We need to open reader first, then start writer. But we need writer to exist? Actually reader can open FIFO without writer, it will block until writer opens. So if we open reader first, it blocks until writer opens. Then we start command, which opens writer, unblocks reader. That works.
+
+So order should be: open FDs first, then start command. But we need FIFO to exist.
+
+Let's adjust order: create FIFO, open FDs for reading (exec 5<...), then start command in background with redirection to FIFO. That will unblock.
+
+But `exec 5<"$out"` will block until writer opens, so script will pause until command starts and opens FIFO. That's okay: command will be started immediately after, but exec blocks.
+
+Better: open FDs in background? Could use `exec 5<"$out"` after starting command, but we need to avoid deadlock.
+
+Classic solution: open FIFO for reading in a subshell with `cat` running, which will block but allow writer to open. That's okay.
+
+Alternative: Use `coproc` which handles this.
+
+Simpler: Use `bash`'s `read` from process substitution: `while read ...; do ...; done < <(setsid ...)` This opens pipe.
+
+Maybe we can avoid FIFOs by using process substitution:
+
+exec 5< <(setsid "${cmd[@]}" 2>&1?) Not.
+
+Process substitution creates a pipe, and the command runs in background, so no deadlock.
+
+We could do:
+
+exec 5< <(setsid "${cmd[@]}" 1>&1?) Hmm.
+
+We need separate stdout and stderr.
+
+We could use two process substitutions:
+
+exec 5< <(setsid "${cmd[@]}" >...?) Not.
+
+Process substitution runs command in subshell, and its stdout is piped to a FIFO automatically by bash, avoiding deadlock.
+
+So we can do:
+
+exec 5< <(setsid "${cmd[@]}" 2>&1?) But we need separate.
+
+We can do:
+
+exec 5< <(setsid "${cmd[@]}" >/dev/null 2>&1?) No.
+
+Better: Use `coproc` for stdout and stderr separately? Could start command with `bash -c 'exec 1>&3 2>&4'`? Hmm.
+
+Simplify: Use process substitution for stdout and stderr separately:
+
+cmd_stdout() { setsid "${cmd[@]}" >&1 2>&2; } but we need to capture.
+
+Actually we can start command with:
+
+{
+  setsid "${cmd[@]}"
+} 3>&1 4>&2 ?
+
+This is getting messy.
+
+Alternative: Use `bash`'s `exec` with process substitution:
+
+exec 5< <(setsid "${cmd[@]}" 2>"$err_fifo")? That still needs FIFO for stderr.
+
+Maybe use two process substitutions:
+
+exec 5< <(setsid "${cmd[@]}" 2>/dev/null) for stdout? But stderr lost.
+
+We could redirect stderr to stdout for monitoring, but need separate output.
+
+Could we use `bash`'s `read` from `/dev/fd`? Hmm.
+
+Given deadlock risk, we need to fix order.
+
+We can open FDs using `exec 5<>`? Opening for read/write? Could open FIFO for read/write to avoid blocking. Opening FIFO for read/write allows both sides to open without blocking. That could work.
+
+If we open FIFO with `exec 5<> "$out"` (read/write), then `setsid` can open for write without blocking, because reader already opened (read/write). That avoids deadlock.
+
+Similarly for stderr.
+
+Let's use `exec 5<> "$out"` to open read/write. Then `read -u 5` will read from it. The writer will open FIFO for write, succeed.
+
+But `exec 5<>` opens FIFO for both read and write, which may keep FIFO from getting EOF when writer closes? Might cause read to block forever. Hmm.
+
+Alternative: Open FIFO for reading in background with `cat` before starting writer.
+
+Simpler: Use process substitution to avoid FIFOs altogether.
+
+We can do:
+
+exec 5< <(setsid "${cmd[@]}" 2>&2?) Not.
+
+We can start command with its stdout redirected to a pipe created by process substitution, which bash handles correctly.
+
+Example:
+
+coproc stdout_cmd { setsid "${cmd[@]}"; }
+But coproc captures stdout.
+
+We could start two coprocs? Could start command once and duplicate its stdout and stderr to two pipes.
+
+Better: Use `bash`'s `exec` with `>(...)` process substitution for stdout and stderr:
+
+setsid "${cmd[@]}" > >(cat) 2> >(cat) &
+
+But we need to read from those processes.
+
+Alternative approach: Use `bash`'s `coproc` to run command with stdout captured, and stderr redirected to separate file descriptor using `exec 3>&1`? Hmm.
+
+Maybe easiest is to keep FIFO but open it for reading with `exec 5<"$out"` after starting command in background with redirection, but we need to ensure command doesn't block on open. If we start command in background, the shell will try to open FIFO for writing immediately, which will block until reader opens. So command will be blocked. Then we open reader, unblocks. So order is start command, then open reader. But opening reader will block until writer opens, but writer is already waiting, so both are waiting? Actually writer is already blocked waiting for reader. So when we try to open reader, it will succeed immediately because writer is already waiting? In FIFO semantics, opening for reading blocks until writer opens, and opening for writing blocks until reader opens. If writer is already blocked waiting for reader, opening reader will unblock writer, and reader open succeeds immediately. So order start command then open reader works: command opens writer first (blocks), then we open reader (unblocks writer). No deadlock.
+
+Wait earlier we thought both block each other. But if writer opens first, it blocks waiting for reader. Reader opening then succeeds. So okay.
+
+Our previous order: start command, then exec 5<... That should work.
+
+But earlier we thought exec 5< will block until writer opens. Actually opening for reading blocks until writer opens. But writer is already open (though blocked). Does open count as opened? The writer attempted open, is blocked, but the FIFO has at least one writer waiting. So reader open should succeed.
+
+In Linux, opening FIFO for reading will succeed if there is a writer waiting, even if writer hasn't completed open? Typically open returns when counterpart exists.
+
+So order start command then open reader should be fine.
+
+Similarly for stderr.
+
+Ok.
+
+Now deadlock risk is minimal.
+
+Let's assume it's fine.
+
+Potential issue: `setsid "${cmd[@]}" >"$out" 2>"$err" &` will start command in background, but the redirection opens files immediately, so command may block.
+
+Ok.
+
+Now final script seems okay.
+
+Potential shellcheck warnings about `date +%s` many times, but fine.
+
+Potential warning about `kill -TERM -"$pgid"` where pgid may be empty at trap time before first iteration. We initialized pgid=0.
+
+Potential warning about `exec 5<&-` after break, but we may need to close FDs before next iteration's `exec 5<`. `exec 5<` will replace FD 5, so fine.
+
+Potential warning about `while :; do` infinite loop.
+
+Ok.
+
+Let's produce final answer with script.
+
+We should ensure script is readable and tacit. Maybe remove comments.
+
+Provide script with shebang.
+
+Let's output final script.
+
+Potential improvements: Use `set -o monitor`? No.
+
+Let's produce final answer.
+
+We should maybe add `#!/usr/bin/env bash` at top.
+
+Let's deliver.
+
+Potential edge: `timeout_secs=${1:?}` will error if no arg. Good.
+
+Potential shellcheck: `shift` without argument check may cause error if no args. But `${1:?}` ensures at least one arg.
+
+Potential shellcheck: `cmd=("$@")` after shift, if no command args, cmd empty, setsid will fail. Could check.
+
+Maybe add check `if (( $# == 0 )); then echo "No command" >&2; exit 1; fi`.
+
+Let's add.
+
+Also ensure script passes shellcheck: `set -euo pipefail` with `timeout_secs=${1:?}` okay.
+
+`tmpdir=$(mktemp -d)` okay.
+
+`trap 'rm -rf -- "$tmpdir"' EXIT` okay.
+
+`pgid=0` okay.
+
+`trap 'kill -TERM -"$pgid" 2>/dev/null || true; exit 143' TERM INT` okay.
+
+`while :; do` okay.
+
+`rm -f -- "$out" "$err"` okay.
+
+`mkfifo -- "$out" "$err"` okay.
+
+`setsid "${cmd[@]}" >"$out" 2>"$err" &` okay.
+
+`pid=$!` okay.
+
+`pgid=$pid` okay.
+
+`exec 5<"$out"` okay.
+
+`exec 6<"$err"` okay.
+
+`last=$(date +%s)` okay.
+
+Inner while.
+
+`if read -r -t 1 -u 5 line; then` okay.
+
+`printf '%s\n' "$line"` okay.
+
+`last=$(date +%s)` okay.
+
+Same for stderr.
+
+`if ! kill -0 "$pid" 2>/dev/null; then` okay.
+
+Drain loops.
+
+`wait "$pid"` okay.
+
+`code=$?` okay.
+
+`exec 5<&-` okay.
+
+`exit "$code"` okay.
+
+Now idle check.
+
+Potential issue: `now=$(date +%s)` each loop iteration, which runs every ~? The loop does two reads with 1 sec timeout each, so loop iteration takes up to 2 sec. That's okay.
+
+Maybe we should use `read -t $timeout_secs` directly? Could be more efficient.
+
+Alternative: Use `read -t $timeout_secs` with cumulative. Hmm.
+
+Ok.
+
+Let's produce final answer.
+
+Maybe also need to ensure script finishes itself after passing signal 15. Trap does exit.
+
+Potential requirement: "must pass signal 15 to all processes run by the given command, and finish itself afterwards." Could be they want script to forward SIGTERM to command processes when script receives SIGTERM, not when idle. We did that.
+
+Also at restart, we need to end all subprocesses. We kill process group.
+
+Potential issue: Killing process group with `kill -TERM -"$pgid"` may also kill script if script is in same process group? `setsid` creates new session, so different.
+
+Good.
+
+Edge: If command spawns subprocesses in different process groups, they may survive. Killing process group kills all in same group. `setsid` makes command leader of new session, and subprocesses inherit process group unless they change. Should be fine.
+
+Potential improvement: Use `kill -TERM -- -$pgid` with `--` to avoid interpretation of negative pid as option.
+
+Ok.
+
+Let's output final script.
+
+We should ensure script is short. Might be okay.
+
+Let's produce final answer with code block.
+
+Possibly shellcheck wants `#!/usr/bin/env bash` and `set -euo pipefail`.
+
+Provide script.
+
+Let's deliver.[End thinking]
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout_secs=${1:?}
+shift
+cmd=("$@")
+[[ $# -gt 0 ]] || { echo "command required" >&2; exit 1; }
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf -- "$tmpdir"' EXIT
+
+out=$tmpdir/out
+err=$tmpdir/err
+
+pgid=0
+trap 'kill -TERM -"$pgid" 2>/dev/null || true; exit 143' TERM INT
+
+while :; do
+  rm -f -- "$out" "$err"
+  mkfifo -- "$out" "$err"
+
+  setsid "${cmd[@]}" >"$out" 2>"$err" &
+  pid=$!
+  pgid=$pid
+
+  exec 5<"$out"
+  exec 6<"$err"
+
+  last=$(date +%s)
+  while :; do
+    if read -r -t 1 -u 5 line; then
+      printf '%s\n' "$line"
+      last=$(date +%s)
+    fi
+    if read -r -t 1 -u 6 line; then
+      printf '%s\n' "$line" >&2
+      last=$(date +%s)
+    fi
+
+    if ! kill -0 "$pid" 2>/dev/null; then
+      while read -r -u 5 line || [[ -n $line ]]; do printf '%s\n' "$line"; done || true
+      while read -r -u 6 line || [[ -n $line ]]; do printf '%s\n' "$line" >&2; done || true
+      wait "$pid"
+      code=$?
+      exec 5<&-
+      exec 6<&-
+      exit "$code"
+    fi
+
+    now=$(date +%s)
+    if (( now - last >= timeout_secs )); then
+      kill -TERM -"$pgid" 2>/dev/null || true
+      sleep 0.2
+      kill -KILL -"$pgid" 2>/dev/null || true
+      exec 5<&-
+      exec 6<&-
+      break
+    fi
+  done
+done
+
