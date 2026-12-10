@@ -7,6 +7,7 @@ import Data.SortedSet
 
 import public Language.Reflection.Compat.Constr
 import public Language.Reflection.Expr
+import public Language.Reflection.Logging
 
 import public Syntax.IHateParens.SortedSet
 
@@ -172,12 +173,14 @@ export
 enrichNamesInfoInTypes : Elaboration m => List TypeInfo -> NamesInfoInTypes -> m NamesInfoInTypes
 enrichNamesInfoInTypes []         tyi = pure tyi
 enrichNamesInfoInTypes (ti::rest) tyi = do
+  logPoint DetailedTrace "deptycheck.derive.namesInfo" [ti] "start"
   ti <- normaliseCons ti
   let subes = concatMap allVarNames' $ subexprs ti
   new <- map join $ for (Prelude.toList subes) $ \n =>
            if isNothing $ lookupByType n
              then map toList $ catch $ getInfo' n
              else pure []
+  logPoint DetailedTrace "deptycheck.derive.namesInfo" [ti] "new: \{show $ TypeInfo.name <$> new}"
   let next = { types $= insert ti.name ti
              , namesInTypes $= insert ti subes
              , cons $= mergeLeft $ fromList $ ti.cons <&> \con => (con.name, ti, con)
