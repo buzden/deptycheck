@@ -1,0 +1,24 @@
+nohup: ignoring input and appending output to 'nohup.out'
+	Command being timed: "llama-cli --prompt Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit. --single-turn --threads 54 --model /srv/models/nvidia-menotron-3.5-super-vl-120b-a12b/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-Q8_0.gguf --output nvidia-nemotron-3.5-super-vl-120b-a12b-q80_output"
+	User time (seconds): 304944.89
+	System time (seconds): 455.44
+	Percent of CPU this job got: 3737%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 2:16:10
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 134222536
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 460149
+	Minor (reclaiming a frame) page faults: 23423808
+	Voluntary context switches: 1267428
+	Involuntary context switches: 257991
+	Swaps: 0
+	File system inputs: 263598800
+	File system outputs: 104
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

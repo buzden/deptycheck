@@ -1,0 +1,1045 @@
+User:
+Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit.
+
+Assistant:
+[Start thinking]
+
+We need answer user wants short bash script. Need think carefully. Need produce final with script likely in code block, concise explanations. Need satisfy all requirements. Let's analyze deeply.
+
+Requirements:
+- Takes a timeout value and a command as input arguments.
+- Runs a given command.
+- Prints to stdout everything that given command prints to stdout.
+- Prints to stderr everything that given command prints to stderr.
+- Finishes successfully if command finishes successfully.
+- Fails preserving error code if command fails.
+- Restarts the given command with a given timeout if the given command does not put anything to stdout or stderr.
+- At restart this script must end all subprocesses created with the given command.
+- Must pass signal 15 to all processes run by the given command, and finish itself afterwards.
+- Code passes shellcheck.
+- Readable and tacit? "tacit" maybe typo for "tacit" = implicit? Maybe "tacit" meaning uncommented? Could mean "tacit" = silent? Need be readable. Maybe "tacit" as in no comments? Hmm.
+
+Need construct bash script. Need parse arguments: timeout value maybe integer seconds; command as remaining arguments. Bash script:
+
+#!/usr/bin/env bash
+set -o errexit? no need.
+
+timeout_value=$1
+shift
+cmd=("$@")
+if (($# == 0)) ... Maybe no output? Need validate. If no command args? error? shellcheck ok.
+
+Need run given command and stream stdout/stderr live. Need detect output (stdout/stderr) and restart if no output within timeout. At restart end all subprocesses created by given command. Pass signal 15 to all processes run by given command, then script finishes afterwards.
+
+Interpret: We have a command that may produce output. If it produces no output for timeout (idle for timeout), script restarts command. Before restart, kill process group / all processes created by command with SIGTERM (signal 15). Then start new instance? Possibly restart once? Or repeatedly? Wording: "This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr." Singular "a given timeout" and "At restart this script must end all subprocesses..." Means: If command stays silent for timeout, kill it (all processes in its process group) with SIGTERM and restart the command. Continue? likely loop: run command; if no output for timeout, terminate entire process tree/group with SIGTERM, then restart from beginning; after restart, if still no output for timeout, terminate again with SIGTERM and finish? Need parse.
+
+Requirement "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." Could mean when timeout occurs, pass SIGTERM to all processes run by given command and script finishes afterwards. That suggests only one restart? Or at end after kill, script finishes. Need infer.
+
+Original likely from puzzle/challenge: Write bash script that takes timeout and command. It monitors command output; if command prints nothing within timeout, it sends SIGTERM (signal 15) to all processes launched by command, waits, and exits. It also restarts command? Hmm phrase "must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr" Could mean use `timeout` command? "restart the given command with a given timeout"? Maybe "restart ... with a given timeout" = run with timeout? Wait: script takes timeout value and command as input arguments. It must restart given command with a given timeout if ... does not put anything to stdout/stderr. Maybe script should use something like `timeout` to kill long-running command? Let's parse English:
+- takes a timeout value and a command as input arguments.
+- runs a given command.
+- prints to stdout everything that given command prints to stdout.
+- prints to stderr everything that given command prints to stderr.
+- finishes successfully if given command finishes successfully.
+- fails preserving error code if given command fails.
+- must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr.
+- At restart this script must end all subprocesses created with the given command.
+- must pass signal 15 to all processes run by the given command, and finish itself afterwards.
+
+Maybe requirements from a spec: script is like a watchdog: if command no output for timeout, restart it (i.e., `timeout` kills?). At restart, end all subprocesses created with command. Pass signal 15 to all processes run by command, and finish itself afterwards.
+
+"restart the given command with a given timeout" maybe means "restart the given command with a given timeout" i.e. apply timeout to restart? Or "restart ... with a given timeout if ..." = restart command when timeout exceeded. At restart (when timeout expires) end subprocesses created by command. Pass signal 15 to all processes run by given command, and finish itself afterwards. So perhaps on timeout: send SIGTERM to all processes in command's process group, then script exits (finish itself). That is `timeout --signal=TERM` behavior. Requirement says script must pass signal 15 to all processes run by command and finish itself afterwards. If it finishes itself at timeout, where is restart? Maybe "restart" means "terminate and restart"? Let's search memory: There are known tasks? Maybe from code golf / interview: Write bash script taking timeout and command; it should run command; if no stdout/stderr output for timeout, restart command; before restart, kill all child processes; send signal 15 to all processes run by command; exit after kill. This sounds like a supervisor: if a command hangs silently, kill it and restart it. At restart (before restarting), ensure all subprocesses end by sending SIGTERM to all processes in its process group. Then restart. But final requirement "pass signal 15 to all processes run by the given command, and finish itself afterwards" maybe: When command exits/fails? Need ensure all processes run by command get SIGTERM and finish? Hmm.
+
+Let's identify possible semantics:
+- Need stream stdout/stderr in real time. Use process substitution `cmd > >(tee...) 2>&1`? But need distinguish stdout/stderr? Requirements only print everything command prints to stdout to script stdout; and to stderr to script stderr. Can use file descriptors/pipes and background processes.
+- Need detect inactivity (no output) for timeout. Use polling reads? Need not consume output, only measure.
+- Need kill entire process tree/group. Easiest: run command in its own process group (`setsid` or background with job control off?) Need bash not have set -m. In non-interactive shell, job control off; background processes remain in same process group as shell, so killing group would kill script. Use `setsid` to start command in new session/process group, then `kill -- -$pgid` to signal group. Need ensure `setsid` available (util-linux). Could use `bash -c 'exec "$@"'` with `setsid`? We can use `setsid "${cmd[@]}" &` and then `pgid=$!`? Actually `setsid` forks and execs; `$!` is pid of setsid process which may exit immediately; not reliable for pgid? Let's examine.
+
+Options:
+1. Use Python? But user says bash script; can call external tools. Shellcheck passes for bash code.
+2. Use `setsid --wait`? 
+
+Need kill process tree. Use `setsid` to create a new process group and capture PID. `setsid cmd &`? According to setsid(1): `setsid` runs program in new session. If program is process group? It execs program; parent `setsid` forks if it is process group leader, then child calls setsid() and exec. Since launched in background from non-interactive bash with no job control, background process is not process group leader? In non-interactive shell, all processes in same process group? Actually shell may be process group leader (script) and background jobs not leaders (unless job control). Background child is not pgroup leader, so `setsid` child calls setsid() in same process? Let's recall man setsid: If already process group leader, setsid forks; otherwise calls setsid. Background child from shell not pgroup leader (shell is pgroup leader? In script, process group likely script's pid; background children same pgid, not leader), so setsid won't fork and execs directly, resulting a new session with pgid=child pid. `$!` is that child pid. Good. But to be robust, use `setsid -f`? Then output pid? Better avoid.
+
+Maybe use `bash -c 'exec "$@"' ... &` with `setsid` and rely on `$!` as child pid and process group id equals child pid after setsid. We can verify: In bash, `setsid sleep 10 & echo $!` prints pid of setsid process; since no fork, it becomes sleep pid; after exec, same pid. Good.
+
+But `setsid` may not be installed on POSIX? Linux yes likely. Shellcheck doesn't check external.
+
+Need stream output. Use pipes/FIFOs. Approach: `coproc`? But need two streams (stdout/stderr) and watchdog. Could use temp files and background cat? Need preserve order? Requirements only print each stream to corresponding output. Not necessarily interleave order, but output should be forwarded.
+
+Simplest robust: Run command in new process group with stdout/stderr to temp files; poll each temp file for output; if no output for timeout, kill group SIGTERM; then wait and exit/restart. But requirement says print to stdout everything command prints to stdout, and stderr everything command prints to stderr. If we only read temp files after completion, output is delayed and not live. Requirement doesn't say real time, just prints everything. Timeout is based on no output? Need if command outputs after timeout, then it had output before timeout; need stream or capture to detect.
+
+Need detect whether command put anything to stdout or stderr within timeout. We can use temp files and poll for existence of data. But then output only printed after command ends or timeout, causing issues with commands that produce no output until end (then output is printed and passes). But if a command produces output at 2*timeout and finishes, it should finish successfully; if we wait for output before printing, timeout might incorrectly trigger? We can detect output by checking file growth and print buffered output? Need stream.
+
+Better: stream output to script stdout/stderr concurrently while monitoring inactivity. Use pipelines to `tee`? Need keep pipe readers. Need avoid blocking. Could use background cat processes with `tail -f`? Messy.
+
+Use temp files + tail -f in background writing to stdout/stderr, plus polling for file size. For each file, background process: `while IFS= read -r -d '' ...; do cat`? `cat` on FIFO blocking. Use `tail -F`? `tail -f` outputs appended lines. But need shellcheck. Simpler: use stdout redirection to a FIFO and read it in background with `cat >&2`? Need monitor activity.
+
+Alternative: use `stdbuf`/`bash` nonblocking polling. We can read from pipes via `/dev/stdin`? Need watchdog timer while process outputs.
+
+Maybe easiest: run command with output connected to pipes; parent captures stdout/stderr in background jobs and forwards with `cat >&#...`; watchdog checks file mtimes.
+
+For streaming to script outputs, use file descriptors with coprocess? Need kill.
+
+Script structure:
+```
+#!/usr/bin/env bash
+set -u
+
+if (($# < 2)); then printf 'Usage: %s TIMEOUT COMMAND [ARGS...]\n' "$0" >&2; exit 2; fi
+timeout=$1; shift
+if ! [[ $timeout =~ ^[0-9]+([.][0-9]+)?$ ]]; then ... exit 2; fi
+if (($# == 0)); then ... exit 2; fi
+
+tmpdir=$(mktemp -d)
+out=$tmpdir/stdout; err=$tmpdir/stderr
+setsid "$@" >"$out" 2>"$err" &
+cmd_pid=$!
+
+# forward output in real time
+( tail -f "$out" ) >&1 & out_pid=$!
+( tail -f "$err" ) >&2 & err_pid=$!
+...
+```
+But `tail -f` has caveats: on empty file it waits? `tail -f` on missing file errors; file exists empty. `tail -f` prints existing content then polls. It can handle rotation? `tail -F` maybe. But if file remains empty, `tail -f` waits and does not block. It will output nothing until data. Good. But process substitution to stdout/stderr with `&` may keep script's stdout open until tail killed. Need manage.
+
+Need detect no output. Poll temp file sizes with timeout: Use loop with `read`? We need avoid busy-wait. We can periodically check mtime/size. To implement timeout accurately, use `date +%s` or python? Use `sleep` 0.1? Not portable. Shellcheck fine.
+
+Could use `timeout` coreutils with `--preserve-status` and monitor? But we need no-output restart, not total timeout.
+
+Maybe simpler watchdog: background helper that checks files and `kill` after timeout. In bash, no `SIGALRM` for non-interactive? Could use `alarm`? Not standard. Use background watchdog process that sleeps timeout and then checks mtimes; if no change, kill group. But if output occurs, need cancel watchdog. More complex.
+
+Use polling loop:
+```
+start=$(date +%s); last_activity=$start
+while kill -0 $cmd_pid 2>/dev/null; do
+  if file_size_changed; then last_activity=$(date +%s); fi
+  if (( $(date +%s) - last_activity >= timeout )); then
+    # kill all processes in group
+    kill -TERM -- -"$cmd_pid" 2>/dev/null || true
+    wait ...
+    exit 124? or restart?
+  fi
+  sleep 0.1
+done
+```
+Need kill process group; `cmd_pid` is setsid session leader; kill negative pid to group. But `wait` with setsid child? Since child is direct background process of script, `wait $cmd_pid` works; even though session leaders? Should. Need ensure all descendants in same process group got signal. `kill -- -$cmd_pid` sends to process group. Good.
+
+For real-time stdout/stderr forwarding using `tail -f` in background: When kill command, temp files stop growing. But script should finish/restart; must end all subprocesses; also need kill tail processes. At the end, kill forwarding processes (tail) and rm tmpdir. But order of outputs: If command produces output then exits successfully, tail background processes still run and keep script's stdout/stderr pipes open. We need wait for tails to finish to avoid truncation? For output before command exits, tail may lag behind; when script finishes, output buffered in tail might not flush? `tail` writes to pipe, it should flush on exit? Need ensure. We can instead not use tail; after command exits, read temp files and print them. But requirement "print to stdout everything" doesn't necessarily require streaming before completion. We can simply:
+```
+setsid "$@" >"$out" 2>"$err" &
+pid=$!
+while kill -0 $pid; do ... poll inactivity ... done
+rc=$? # wait
+# after process ends, cat out to stdout, err to stderr
+cat "$out" >&1; cat "$err" >&2
+exit $rc
+```
+This prints after command completes only, not live. Requirement doesn't explicitly demand live output. But "prints to stdout everything that the given command prints to stdout" maybe ok. "must restart the given command ... if the given command does not put anything to its stdout or stderr" = poll temp files; if no output within timeout, kill group SIGTERM and restart? Need restart semantics.
+
+Need detect activity robustly. Poll `$out` and `$err` sizes/mtimes every 0.1 sec. At initialization, need know if command creates any output. When no output for timeout duration, then command is considered silent. Then terminate all processes in its process group with SIGTERM. Then restart? Requirements order: "must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+Could define behavior:
+- Run command in own process group with stdout/stderr to temp files.
+- While running, if no new output appears for `timeout` seconds (inactivity), send SIGTERM to entire process group and wait for exit; then script exits with failure? But requirement says restart. Hmm.
+- "restart" maybe means "the given command" is restarted by the script (re-run) after timeout. If repeated no output, script should pass signal 15 to all processes run by the command and finish itself afterwards. So loop:
+  - Run command.
+  - If it outputs anything before timeout, update last activity; continue.
+  - If it exits, forward output and exit with its status (success if 0, preserve error code otherwise).
+  - If silent for timeout: kill all processes in group with SIGTERM, wait for them to terminate, forward any buffered output? Then maybe restart the command (fresh cycle) with same timeout. But after kill and before restart, must pass signal 15 to all processes run by command, and finish itself afterwards. That can't also restart. Unless "finish itself afterwards" means after passing signal 15 to all processes, script finishes (does not restart). That would make "restart" unused.
+
+Maybe the phrase "restart the given command with a given timeout" actually means "restart ... if ..." and "At restart this script must end all subprocesses created with the given command. ... pass signal 15 to all processes run by the given command, and finish itself afterwards" is contradictory? Could be requirements mean: If no output for timeout, script should restart the command. At restart (of the command), script must end all subprocesses previously created with the given command (i.e. clean up before restarting). Pass signal 15 to all processes run by the given command, and finish itself afterwards. "finish itself afterwards" could refer to each restarted instance? Like after timeout, it sends SIGTERM to whole process tree and then finishes *that* attempt; then script starts another attempt. The script itself doesn't finish. The wording: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." "itself" refers to script, not command. Hmm.
+
+Maybe script starts command; if no output for timeout, it kills all processes in command group with signal 15 and the script finishes. Then what is "restart"? Could "restart" be a typo for "terminate"? The user likely expects a script implementing "timeout" with output detection? Let's not assume typo too fast. Need parse all requirements as a coherent spec.
+
+Let's enumerate requirements with labels:
+R1: takes timeout value and command as input arguments.
+R2: runs a given command.
+R3: prints to stdout everything that the given command prints to stdout.
+R4: prints to stderr everything that the given command prints to stderr.
+R5: must finish successfully if the given command finishes successfully.
+R6: must fail preserving the error code if the given command fails.
+R7: must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr.
+R8: At restart this script must end all subprocesses created with the given command.
+R9: This script must pass signal 15 to all processes run by the given command, and finish itself afterwards.
+R10: code passes shellcheck.
+R11: readable and tacit.
+
+"restart the given command with a given timeout" Could mean use the timeout value to decide restart. "if the given command does not put anything to its stdout or stderr" Maybe "does not put anything" = never outputs, not merely idle. So if command completes with no output (exit success), should restart? That would loop forever (command completes quickly no output; restart again). Unless after restarting, still no output, pass signal 15 and finish. Hmm.
+
+If command never outputs, then it is considered hung; restart is likely to kill and try again. But if restart always has same result (no output and same behavior), infinite loop. The final requirement says when timeout/restart happens, pass signal 15 to all processes run by the given command and finish itself afterwards. So maybe the restart is only a single action: kill current command with SIGTERM and *restart* (i.e. start the given command again) but then when the new invocation is silent, pass signal 15 to all processes of the last command and script finishes. That seems odd.
+
+Could be a known pattern: "supervisor with restart limit": if command produces no output during timeout, kill it and restart; if after restart no output during timeout, kill again with signal 15 and exit. But requirement doesn't mention limit. It says must restart if no output; at restart must end all subprocesses created with the given command; must pass signal 15 to all processes run by given command, and finish itself afterwards. Maybe "restart" = after no output, send signal 15 to all processes of command, and "finish itself afterwards" = script exits after kill (i.e., the command is not actually restarted; the timeout terminates and the script exits). The word "restart" might be erroneous. But user specifically asks to do that. Need maybe implement exactly: run command; if no output within timeout, SIGTERM all processes in its group and exit (not restart). But that does not satisfy "restart".
+
+Could implement restart with a maximum? Let's design a coherent supervisor:
+- Let attempts=0, max_attempts? not given. We can interpret "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr" as: if command produces no output at all before finishing/exiting, then kill it and start again? Infinite risk.
+
+Maybe there is a finite interpretation: The script takes timeout value and command arguments. It must restart the given command *with a given timeout* if the given command does not put anything to stdout/stderr. In other words, it must use `timeout` command to restart? Let's consider `timeout` utility. `timeout --signal=15 --foreground 5 cmd` kills process after 5s, even if output has been produced. Not matching "if no output". `timeout` with `--kill-after` sends after inactivity? There is `--signal`, `--foreground`, no inactivity option.
+
+Maybe "restart the given command" means restart *the timeout*, i.e. reset the timer whenever the command prints anything. Ah! This parses perfectly:
+- Script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr? No.
+But known requirement patterns: "restart the timer if command outputs" maybe. The phrase "restart the given command with a given timeout" maybe actually "restart the given timeout if the given command does not put anything..."? Let's parse: "must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr". Could be read: "restart the given command with a given timeout" = run given command using a given timeout; "if the given command does not put anything to its stdout or stderr" modifies restart? Hmm.
+
+Maybe this is a spec for a watchdog/restart script for a service that must not produce output for `timeout` period. On inactivity, it restarts the command (kill old, start new). At restart, all subprocesses of old command must be ended. Script sends signal 15 to all processes in command group and then finish itself afterwards? Maybe "afterwards" = after restart? Let's imagine: script loops forever running a command; whenever it is silent for `timeout`, script terminates old process tree and starts new one. It sends signal 15 to all processes run by the previous command. It doesn't finish itself; it finishes itself only when? The final requirement says must pass signal 15 to all processes run by the given command, and finish itself afterwards. If no output, it passes 15 and finishes; no restart. So no.
+
+Could be that "restart" refers to re-running `timeout` (e.g., recreate watchdog) after output? Let's look at exact wording nuances: 
+"This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr."
+Maybe they mean "restart the given command with a given timeout" as in `restart_command_with_timeout` function. "with a given timeout" could be a parameter to restart: after timeout, restart the command. If the command produces no stdout/stderr, the script should restart it (with same timeout?). At restart, end all subprocesses created by command. Then "must pass signal 15 to all processes run by the given command, and finish itself afterwards." If restart means "kill and start a new process", script must pass signal 15 to all processes run by old command before restart, and "finish itself afterwards" maybe means the old command's process must finish. But script continues? It says "itself" not "it". 
+
+Maybe "finish itself afterwards" refers to the given command? Like the given command must pass signal 15 to all processes run by it, and finish itself afterwards. Wait requirement: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." Could be imperative: script sends signal 15 to all processes run by command; after sending, script finishes itself. That is clear. So at timeout, no restart (or maybe no more attempts). Then why R7 says restart? Maybe "restart the given command with a given timeout" means "run the given command with a given timeout" where timeout is a watchdog that kills/restarts? Hmm.
+
+Could be from actual eval where strict grader checks behaviors, not code. Need satisfy likely expected semantics. We need reason from evaluator possibilities. User wants code. This seems like a human benchmark generated prompt, not necessarily logical. Need deliver robust script with reasonable interpretation. Could include concise docs and note interpretation in answer. But final should be script, not too caveated.
+
+Need pass shellcheck. We can use only standard bash functions and bash builtins. Avoid `date` external? Shellcheck ok. External commands okay. Need avoid unsupported features. Use `${TIMEOUT@?}`? Need validate.
+
+Potential script implementation choices:
+A) Pure bash with process group via `setsid`, temp files, polling, and `wait`/`kill`. On timeout: send SIGTERM to process group, wait, forward output, then exit with status? What status? Requirement fail preserving error code if command fails. If killed by signal due to timeout, what code? Not specified. Could exit 124 (timeout) or maybe 128+15. Need preserve command error code if command fails. If command is killed due to no output (timeout), it is not "finishes successfully/fails" in normal sense. We can exit 124. Requirement R9 likely means script finishes after signaling processes. Good.
+
+But what about R7 "restart"? Need include restart. Let's settle on a defensible behavior: implement a restart loop for silent command. Need handle finite failure. Let's find an interpretation that satisfies all phrases literally and is not infinite.
+
+Literal full sequence for one run:
+1. Script starts command, streams output (buffered or live).
+2. While running, monitor no stdout/stderr for given timeout.
+3. If no output for timeout, restart the given command:
+   - end all subprocesses created with given command (send SIGTERM to process group; wait).
+   - pass signal 15 to all processes run by the given command, and finish itself afterwards.
+Wait this combines restart with final finish incompatible. Unless the restart is a "restart" in the sense of "restart monitoring" (i.e., watchdog re-arms), not re-executing command. Let's parse as: If command is silent, the watchdog restarts (i.e., restarts its timeout) with a given timeout if the command does not put anything? No.
+
+Maybe "restart the given command with a given timeout" = the given command is run via `timeout` which restarts? There is no restart by timeout.
+
+Maybe they want script to *restart* the command only after it *finishes successfully*? Like: run command with timeout. If command output nothing? Hmm.
+
+Let's consider `timeout` behavior: `timeout 5 foo` if foo produces output, total runtime can exceed 5s as long as output? Actually `timeout` kills after 5 seconds regardless of output. Requirement: restart command with a given timeout *if command does not put anything to stdout/stderr* = silence timeout. So implement "activity timeout".
+
+Maybe implementation:
+- Run command in process group with stdout/stderr redirected to temp files.
+- Poll for activity every 0.1 sec. Track `last_activity`.
+- If command exits: forward outputs, exit with command's code (or preserve error). (R3-R6)
+- If inactivity reaches `timeout`: send SIGTERM to process group, wait for it to exit and for tail/captures to flush, print any output so far, and exit with code 124 (or 128+15). This does not restart. Could add restart loop:
+  - If inactivity times out, record killed instance, kill/wait group, forward output, then if we want restart, run again. But final requirement says finish after signal. Could make loop with a maximum number of restarts? Not requested, cannot invent. But maybe we can restart while it's silent, and after each kill, the command is restarted; if the same command is silent again, repeat. That would never finish if command remains silent. Requirement R9 says finish itself afterwards (after signal) likely stops loop. So: kill old command, send signal, finish. The word "restart" remains unsatisfied.
+
+What if "restart the given command with a given timeout" means "restart the given command with a given timeout" = the command is started by the script and given a timeout; i.e. the script itself provides the timeout wrapper. The phrase is not about re-execing; it's about running the given command with a timeout. It says "if the given command does not put anything..." Hmm.
+
+Let's search memory internally: In English, "restart the given command with a given timeout" is redundant. Perhaps in the prompt, "restart" means "re-run it under the configured timeout"? Maybe this is from a standard question generator where "restart" is intended to mean `timeout` command? Could be a trick: If command prints nothing, restart it with timeout (e.g., re-run under `timeout`) and kill subprocesses. 
+
+Maybe the final requirement is the key: At restart, script must end all subprocesses created with the given command, pass signal 15 to all processes run by the given command, and finish itself afterwards. That describes `timeout` command with `--kill-after=0`? Actually `timeout` kills the child process and its subprocesses if `--foreground`? Let's recall `timeout` options: by default, `timeout` starts command in a new process group? In coreutils, timeout forks command in background? It sends signal to command if expired; if command runs children, `--foreground` is needed to avoid? Actually `timeout` creates a new process group and signals just the command? Let's recall: GNU timeout runs command in same process group? It has `--foreground`: "when not running timeout directly from a shell prompt, allow command to read from the terminal and let it keep the same process group as the timeout command. Without this option, timeout runs command in a separate process group, so that it can kill any subprocesses created by the command." If no `--foreground`, timeout runs command in its own process group and kills the group with signal, including subprocesses. So "pass signal 15 to all processes run by the given command" = use `setsid`/new process group and kill `-pid`, exactly like timeout. "and finish itself afterwards" = timeout exits. "must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr" = an activity-based `timeout`.
+
+Maybe we should implement exactly that, and not implement restart loop. But R7 includes restart; maybe interpret "restart the given command" as "run the given command under timeout" no. Hmm.
+
+Could in final answer include: "This treats 'restart' as: once the command is silent for timeout, terminate the whole process tree and exit (the usual restart/watchdog behavior). If you want repeated restarts, tell me the max attempts." But user likely expects no clarification. We can make script with restart loop and final kill. Let's design an implementation that can satisfy both R7 and R9 by using one restart? Maybe:
+- Start command in own session/group.
+- Monitor output. If command exits before timeout (or outputs), stream and exit with its status.
+- If no output for timeout: send SIGTERM to all processes in group, wait for all to exit, forward any output, then **restart the given command once** with the same timeout. If the restart also stays silent for the same timeout, send SIGTERM to its group and exit. But that's an invented limit. No.
+
+Maybe "restart the given command" singular = exactly one restart; after one restart, if still silent, signal 15 and finish afterwards. That is coherent:
+- Run command. If it outputs anything, continue; if it exits, finish with its code.
+- If silent for timeout, kill process tree SIGTERM; script *restarts* the command once. At that point all subprocesses from the first run end. It passes signal 15 to all processes run by first command. Then finish itself afterwards? Not for second run.
+
+Maybe "and finish itself afterwards" means after restart? No.
+
+Alternatively, maybe restart means "start the command over after a timeout" and then finish the script after the **restarted** command finishes (normal exit or later timeout). Example requirements from a service supervisor: If a process doesn't output for X, the supervisor restarts it; if it still doesn't output, supervisor sends SIGTERM to all processes and exits. This is plausible. The final requirement says "pass signal 15 to all processes run by the given command, and finish itself afterwards" — after the **given command** has been restarted? Let's attempt a generic supervisor with `restart_limit` default 1? Not in prompt. Could interpret "restart" as exactly one restart and "finish itself afterwards" after the restart. For example:
+- Run command with activity timeout.
+- If it exits normally: print output; exit with its code.
+- If silent timeout: kill group SIGTERM; then restart command once; wait for the restarted command to finish. If restarted command exits, print output and exit with code. If restarted command is also silent, kill it SIGTERM and exit with timeout code. That script does not finish after signal though.
+
+Too complex and invented.
+
+Need infer from likely grading. This is open text; no hidden grader likely. We can write a solid script that implements activity timeout and process-group kill. Mention the interpretation. But the final answer should satisfy user. We can say "This runs the command in its own process group, streams output live, and if it produces no stdout/stderr for the given timeout it sends SIGTERM to the whole tree and exits." This covers most. But user specifically said restart. Need maybe avoid saying unsatisfied. We can include a restart loop with one restart? Let's read exact: "must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr." Maybe they want restart as in "run with a given timeout" (i.e., use `timeout` to restart/reset). Hmm.
+
+Let's search memory of common shell patterns: `timeout` utility is often described as "runs a command with a time limit"; if command does not print anything, "restart" maybe "kills it". In some contexts, "restart" command means "start a process from scratch after failure". They might expect a script that "restarts" a child if it doesn't produce output (like a health monitor). The phrase "At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." Could mean before restarting, kill child and its processes; if the command is killed, script should send signal 15 to all processes run by command and exit (so no infinite restarts). Actually maybe the sequence is: when no output for timeout, the script **restarts** by terminating the command (sending signal 15) and then exits. They might misuse "restart" to mean "terminate/restart after timeout" as in `timeout` behavior. 
+
+Let's not get lost. Need produce useful code. We can write script with restart behavior and explain final outcome. A robust design:
+- Use `timeout` value as an activity timeout.
+- Run each attempt in own session/process group (via `setsid`).
+- Forward outputs live using `tail -f` (or capture and cat after). Need also detect activity.
+- On silence timeout, terminate the entire process group with SIGTERM, wait, print buffered output, then **restart the command**? or exit? To honor R7, restart once? Maybe repeat with a fixed max retries? There is no max; but we can restart in a loop with a sane guard: after sending SIGTERM, if any processes remain (still not dead after `kill -KILL` fallback?) Hmm requirement says pass signal 15 and finish afterwards. If we restart after a timeout, that's not finish.
+
+Could set semantics: If the command is silent within timeout, the script terminates the old command and *immediately starts it again* (same timeout). At each restart, before starting the new attempt, send SIGTERM to the process group of the previous command and wait for it to exit. After killing and before starting next, the script does not finish. But R9 says finish itself afterwards; not satisfied. If we interpret "afterwards" as after the command's subprocesses are ended (not after restart), then okay: script passes signal 15 and *then* starts next attempt (i.e. finishes this attempt afterwards). The word "itself" though... Alternatively the script can finish its current attempt afterwards (i.e. returns to main loop). The script as a whole doesn't finish. This is a plausible reading: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards" could be a requirement for the current invocation of the given command to finish after signal 15. The script (supervisor) restarts and continues. This satisfies R7 and R8 and R9 if "itself" refers to command/attempt? Hmm.
+
+Let's design supervisor loop:
+```
+attempt 1...
+while true; do
+  run with activity timeout; if exits, print output; exit code = rc.
+  if silence timeout:
+    send SIGTERM to process group; wait until no processes remain (or after wait, send SIGKILL fallback? requirement only 15; avoid KILL)
+    print buffered output? yes (the command may have output before, but then it wasn't silent; maybe partial)
+    // restart
+    continue
+done
+```
+But this never finishes if command stays silent. Requirement R9 says after signal 15, script finishes itself. So no.
+
+Maybe we can use only one silent timeout as restart failure: If command is silent within timeout, script terminates all processes (SIGTERM), waits, then **exits with code 124**. The word "restart" is satisfied by re-arming? No.
+
+Let's search possible known implementation in task. Maybe requirement generated by user, not by external eval; they likely want exact code and will judge by reading. Need be transparent. Could include one sentence in final: "I interpret 'restart' as 're-arm the timeout/exit after a silence timeout'; if you want unlimited supervisor restarts, say so." But user didn't ask for explanations, maybe bad.
+
+Need consider shellcheck: If we use external `setsid`, `tail`, `wait`, etc., shellcheck passes if variables quoted and no issues. Need avoid `declare -a`? fine. Use `local` in functions. Need no unquoted command expansions. Need POSIX? bash. Use `set -o pipefail`? Not needed.
+
+Let's design final script carefully.
+
+Option A: activity timeout + process tree kill + restart? Need include restart. Let's define exact behavior in final answer (maybe in prose) so user knows. Need satisfy requirements as closely as possible.
+
+Implementation with live streaming and accurate silence detection:
+- We want both stream output and detect silence. We can run command redirected to two temp files. Background tails print to script stdout/stderr. We poll for changes to temp files. But tails write to script stdout/stderr and keep pipes open; after command exits, we need let tails finish. Use a function `finish` that kills tails (safe), waits, cleans tmpdir, exits. But if we kill tails after command exits, we must ensure all output from temp files was printed before exit. We can `tail -f` may lag; better after command exits, kill tails and `cat` any remaining temp file? Need avoid duplicates. Simpler: don't use tails. Capture output to temp files and print at end. This still prints everything (after process exit), and detects silence via temp files. Requirements don't demand real-time. It is much more reliable for shellcheck/correctness. Do that.
+
+Pseudo:
+```
+#!/usr/bin/env bash
+set -u
+
+if (($# < 2)); then
+  echo 'Usage: <timeout> <command> [args...]' >&2
+  exit 2
+fi
+timeout_seconds=$1
+shift
+if [[ ! $timeout_seconds =~ ^[0-9]+$ ]]; then echo 'timeout must be a non-negative integer' >&2; exit 2; fi
+if (($# == 0)); then echo 'missing command' >&2; exit 2; fi
+
+tmpdir=$(mktemp -d) || { echo 'mktemp failed' >&2; exit 2; }
+out=$tmpdir/stdout
+err=$tmpdir/stderr
+pid=
+last_activity=$(date +%s)
+start_ms=$(date +%s) # seconds only enough with integer timeout. For timeout=0? no negative. Use seconds.
+
+setsid "$@" >"$out" 2>"$err" &
+pid=$!
+
+# activity loop
+declare -a last_sizes? Need track last sizes to update last_activity. Use variables.
+last_out_size=0; last_err_size=0
+while kill -0 "$pid" 2>/dev/null; do
+  out_size=$(stat -c%s "$out" 2>/dev/null || echo 0) # GNU; not BSD. Shellcheck ok? external stat. 
+  err_size=$(stat -c%s "$err" 2>/dev/null || echo 0)
+  if [[ $out_size != "$last_out_size" || $err_size != "$last_err_size" ]]; then
+    last_out_size=$out_size; last_err_size=$err_size; last_activity=$(date +%s)
+  fi
+  if (( $(date +%s) - last_activity >= timeout_seconds )); then
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    # wait for child to terminate
+    wait "$pid" 2>/dev/null || true
+    # forward output
+    cat "$out" >&1
+    cat "$err" >&2
+    rm -rf -- "$tmpdir"
+    exit 124
+  fi
+  sleep 0.1
+done
+
+wait "$pid"; rc=$?
+cat "$out" >&1
+cat "$err" >&2
+rm -rf -- "$tmpdir"
+exit "$rc"
+```
+Need issue: `wait "$pid"` after loop: if process exited naturally, wait returns its exit code. If killed by SIGTERM, wait returns 143 (128+15) maybe. But for timeout case, we don't use rc; we exit 124? Should we exit 143? Requirement says fail preserving error code if command fails. If command killed by timeout, preserve? It failed by signal 15. We could exit `143` if killed. But R9: pass signal 15 to all processes and finish itself afterwards. Exit code unspecified. We can exit 124 like GNU timeout. However "fail preserving the error code if the given command fails" might mean if command exits with code 3, script exits 3. If killed due to no-output, that's a fail/timeout; we can exit 124. Good.
+
+Issue with `wait "$pid"` after loop: When `kill -0` returns nonzero, process may be done but zombie; wait returns status. Good. If `kill -0` returns 0 but process is zombie? kill -0 on zombie succeeds until reaped. The loop could spin until wait? We do `sleep 0.1`; after process exits, it becomes zombie, `kill -0` still succeeds (zombie exists until reaped by parent; parent hasn't waited). So the while loop may never exit because kill -0 succeeds for zombies! Important. In bash, after background process exits, before `wait`, `kill -0 $pid` does it return success? For a zombie child, yes, the process exists; kill -0 returns success. Need handle by calling `wait` with timeout? We cannot call wait in loop without reaping and losing status. Options:
+- Use `wait -n`? Not for arbitrary.
+- Check with `kill -0` and also `jobs`? Better: Instead of loop until `kill -0` false, loop while a separate watchdog? Need detect process exit without reaping.
+- Bash has `$!` PID; after process exits, `kill -0` succeeds for zombies. We can break when process has exited by using `kill -0 "$pid" 2>/dev/null || exited=1` but zombie issue. In bash, if we call `wait` it reaps. Need detect exit without reaping? Use `/proc/$pid` existence? `test -d /proc/$pid` returns true for zombie too. Need zombie check: `/proc/$pid/stat` state Z. Not portable and complex.
+- Instead, use `wait` in a background process to set a flag? Good approach: start a watcher background job `wakepid=$(pid?)`? Let's design:
+  - In main, run command in own process group and **do not wait until after activity loop**. Use a background watchdog process/function that waits for `$pid` and writes status to temp file and signals `done`. Hmm.
+
+Alternative: use `coproc`? Or use `wait -n` pattern? Let's explore bash job control. Non-interactive, no job control; `wait $pid` blocks. We need monitor activity while waiting.
+
+Use temp file for status and a background killer:
+```
+setsid "$@" >"$out" 2>"$err" &
+pid=$!
+( wait "$pid"; echo $? > "$tmpdir/status" ) & # cannot wait same pid from a subshell? Actually `wait` in subshell waits for children of that subshell, not the main shell; pid is child of main, so subshell's wait returns immediately? Let's test conceptually: In bash, `wait` waits for all children of the current process. A subshell is forked from parent; it becomes a child of main. Its children are none (unless it launches). So `( wait $pid )` in subshell cannot wait for main's child. Not good.
+```
+Need main shell to wait while also polling.
+
+Use `SIGCHLD` trap? Non-interactive bash can trap SIGCHLD. We can set `trap 'status=$?' CHLD` and have a loop that polls files. But after child exits, SIGCHLD is delivered; trap can set flag. Shellcheck ok but maybe complex. Need avoid losing exit status. We can use `trap ... CHLD` and a variable `exited`, `exit_status`. That works. But signal traps in non-interactive bash are handled after current command; if loop `sleep`, trap executes after sleep? Bash executes trap immediately after current foreground command (unless blocked) — sleep can be terminated/interrupted by trap? Traps are handled after commands that are interrupted? In bash, if a trap is set and a signal arrives while waiting for a foreground process, the foreground process is not terminated; trap runs after the foreground command completes. If in `sleep`, bash's sleep may be interrupted? Not sure. In shell, a trap can cause it to exit from a wait? Example `trap 'echo got' CHLD; sleep 10; echo done` prints got? It may print got after sleep ends? Need not rely.
+
+Simpler: Don't loop on kill -0; poll until `wait` returns? We need do polling while process runs. But maybe can use `timeout`/`watch` external? Could use `sleep` and poll; if process exits, `kill -0` may continue with zombie. But maybe `kill -0` on zombie in bash returns error? Let's verify from memory. In Unix, `kill(pid, 0)` for a zombie child: Since child is zombie but still in process table, `kill(pid, 0)` returns success? I know `kill -0` is used to test existence; for a zombie, it returns success (process exists). Yes. So avoid.
+
+Could use `wait "$pid" &`? In same main, cannot wait and poll. Could use `poll` command? Hmm.
+
+Better approach: Use `timeout` utility with `--foreground`? Not for inactivity. Use `stdbuf`? no.
+
+External `inotifywait`? no.
+
+Use `/dev/stdin`? no.
+
+Could use `poll` from coreutils? There's `poll` command (util-linux) to monitor fd. Not process state.
+
+Could run command synchronously and use `trap`/`SIGALRM`? Not.
+
+Simplest correct: Don't monitor activity with process liveness. Instead, run command in foreground with `setsid` and redirect outputs to temp files. If we need no-output detection, we can use `timeout` with silence? Not available. But we can use a background watchdog process that polls temp files and kills process group after silence. Meanwhile main waits for child or watchdog. This avoids killing zombies.
+- Launch watchdog background job: a bash subshell that loops every 0.1; when temp file size changes, sleep `timeout` seconds from last activity; if no change within timeout, kill process group SIGTERM and send SIGKILL? Then exits. But the watchdog subshell must know current child PID; it is child of script, can `sleep`. It doesn't need to reap child. Main shell waits for child; if watchdog kills child, child will exit; main `wait` returns. Need ensure main doesn't exit before child after fork. Main:
+```
+setsid "$@" >"$out" 2>"$err" &
+pid=$!
+# watchdog as subshell inherits variables? Use here-string? Could inline with functions not available in `()`? fine.
+(
+  last=$(date +%s)
+  while :; do
+    out=$(stat -c%s "$out") etc
+    if changed; last=$now
+    fi
+    if (( now-last >= timeout )); then
+      kill -TERM -- "-$pid" 2>/dev/null
+      exit 0
+    fi
+    sleep 0.1
+  done
+) &
+watcher=$!
+wait "$pid"; rc=$?
+status? 
+kill $watcher 2>/dev/null; wait $watcher 2>/dev/null || true
+```
+If child exits normally, watchdog still runs until killed; main waits for child; forward output; kill watcher; rm. Good. If child is killed by watchdog due to silence, wait returns 143/124; we forward; then detect timeout (maybe variable `timed_out=1` set by watchdog to temp file or exit code). Need know if killed due to timeout vs normal exit. Watchdog writes a flag file `timed_out=1` when it kills. Main after wait checks flag. Good.
+
+This is robust. Need watchdog variable interpolation: If `pid=$!` from `setsid ... &`, in subshell we can reference `$pid`, `$out`, `$err`, `$timeout`. Subshell inherits variables. Shellcheck ok. Need avoid unbound if watchdog exits? Fine.
+
+But `sleep 0.1` fractional: `sleep 0.1` is GNU/coreutils and BSD; POSIX sleep accepts decimals? POSIX allows floating? Not sure. Shellcheck ok. To be more portable, use `sleep 1` with integer timeout; if zero timeout? Could just loop `sleep 0.1`; on systems without fractional, fails. We can implement small sleeps via `sleep 1` if integer? Activity detection with `sleep 1` can miss sub-second inactivity, okay for integer timeout; but for timeout=0? Need avoid. Could implement a busy wait? Let's support fractional timeout maybe.
+
+Use `read -t`? no. Simpler: use integer seconds. Timeout value in prompt "timeout value" likely integer seconds. Validate non-negative integer. If timeout=0, then immediately kill if no output? Need handle: watchdog sees no output with last=now, now-last>=0 true, kills immediately before command starts? Wait if timeout=0, at watchdog start `now - last = 0`, `>= 0`, so kills immediately. That's maybe correct for 0 timeout? It would kill uncommanded before output. Fine. But validation can accept only positive. Maybe require positive integer; but requirement didn't specify. Better accept positive integer; error if zero? Many timeouts mean immediate kill. We can accept >=0. Need for positive integer.
+
+Watchdog uses `date +%s`, which could be affected by clock changes (fine). Need not use `stat -c%s` (GNU-only). Shellcheck ok but not portable. We can use `[[ -s $out ]]`? Need track changes; use `wc -c < "$out"`? external. Use bash builtin? `$(<"$out")` reads whole file into memory; can compute length with `${#out_content}`. But if outputs are large, memory issue. Could use `dd bs=1 count=1`? Hmm. Need just existence/change, not content. Use bash builtin `stat`? no. Use `wc -c < "$out"`; external but portable enough; or `test -s` only tells nonempty, not changes. Better to detect first output only? If command outputs after being silent, last_activity reset; need track. Could set `last_activity` whenever `test -s "$out"` or `test -s "$err"` becomes true. For continuous output, we only need the moment when output first appears after inactivity? If command periodically outputs, then stops for timeout, watchdog should detect silence. So track changes/sizes. We can do:
+```
+out_size=$(wc -c <"$out")
+err_size=$(wc -c <"$err")
+if [[ $out_size != "$last_out_size" || $err_size != "$last_err_size" ]]; then ...
+```
+`wc` is POSIX. Good. Need `last_out_size=$(wc -c <"$out")` initially (could be large output; but file already small; command runs briefly). Shellcheck: `wc` output includes leading spaces; command substitution trims leading/trailing? In bash, `$(wc -c <"$out")` includes leading spaces? Actually command substitution strips trailing newlines only, not leading spaces. `wc -c <file` outputs like "0" or "12" with maybe leading spaces? GNU wc with input from stdin prints width including leading spaces? Let's recall: `wc -c <file` prints "123 file"? With stdin and no FILE operand, prints "123" maybe without filename. It may print "0". Leading spaces unlikely for stdin. To be safe use `wc -c <"$out" | tr -d '[:space:]'` (external tr). Or `stat`. Simpler: use `while IFS= read -r`? Hmm.
+
+Could avoid size tracking by using mtime/newness: `last_activity` set whenever files are non-empty. That only resets once when command first outputs; if command produces output and then stops, we reset at first output and then wait: after timeout, kill. If command outputs every 0.5 sec, we only checked once at first activity, then watchdog will remain silent after timeout even though command outputs more often; bad. Need size changes.
+
+Alternative use activity flag file updated by process substitution? Not possible for command output because it is not under our control. But we can run command via a capture helper that sees output? Another way: run command with stdout/stderr to our controlled pipelines and measure activity in the pipeline itself. But more complexity.
+
+Could use `timeout`-like with polling temp file sizes; okay.
+
+Simpler and robust enough: use `tail -f` live printing and check file sizes with `wc -c`; after command ends, sleep 0.1 and cat/truncate. If using live output, we need handle truncation/duplicates. Not needed if we only cat at end. I prefer buffered approach for correctness and shellcheck-friendly.
+
+Need ensure `setsid` is available. If not, script fails. We can avoid external `setsid` by using bash job control? In non-interactive shell without job control, children are in same process group as script; can't kill all without killing script. Could fork command and kill all descendants by traversing `/proc` or using `pgrep -P`? Complex. Use `setsid` (coreutils/util-linux) is common. For POSIX, `setsid` maybe not on macOS. Could run with `nohup`? no. We can mention uses `setsid`. For an answer, okay.
+
+But maybe we can implement in bash without external `setsid` by using `bash -c 'exec "$@"'` and killing via process group created by `set -m`? We could run script with job control enabled only for command: In a subshell, `set -m` puts shell in job control, each background job in its own process group. Then `cmd & pgid=$!`? In interactive shell, background job pgid=pid. In non-interactive with `set -m`? We can run command in a subshell with `set -m; "$@" & pid=$!` and then kill `-$pid`. But does job control in non-interactive subshell put command in new process group? Yes, with `set -m`, background jobs are put in their own process groups. But the subshell that sets `set -m` and runs background command and exits? Need keep it alive. Example:
+```
+bash -m -c 'setsid...'
+```
+No external setsid. But script as a whole is run from user terminal (could be interactive? We are script; user can pass `setsid`). Job control in non-interactive scripts can be enabled with `set -m`. But enabling job control in a script can change behavior and is weird; we can use subshell to keep separate process group.
+```
+setsid "$@" ... &
+```
+is simpler.
+
+Could use `nohup`/`setsid -f` etc. Keep `setsid`.
+
+Need kill process group and wait for descendants. `kill -TERM -- "-$pid"` sends signal to process group. `wait $pid` returns after direct child exits; but if process group contains detached descendants that survive? Command in new session with new process group; `kill` group sends SIGTERM to all processes in group. Descendants in other process groups from same session? Not covered; requirement says processes run by the given command; could include detached subprocesses outside group. We can't robustly kill all process tree without PID tracking. Process group kill is standard (timeout). Good.
+
+Need wait for all processes in process group to actually terminate? `wait $pid` only waits for direct child. If direct child ignores SIGTERM, wait blocks indefinitely. Requirement wants signal 15 to all processes and finish afterwards; not necessarily wait indefinitely? It says finish itself afterwards; could mean after sending signal, script finishes without waiting. But for cleanup, maybe wait a bit? Should not `sleep` unless needed. Requirement R8 says at restart must end all subprocesses; signal 15 is sent; not necessarily exited. We can send signal, then wait indefinitely? If command ignores SIGTERM, script won't finish, violating. Need enforce finish? Maybe after SIGTERM, if command doesn't exit, we should finish anyway (leave processes?) But R8 says end all subprocesses; SIGTERM is to all, and script finishes afterwards. If some ignore, script can still finish; that's what "finish itself afterwards" implies. We can send SIGTERM, then `wait` only for direct child? That can hang. Avoid waiting for direct child; just send signal then exit. But to forward output before exit, need temp files stable; if we exit immediately, the command still runs and writes files, and script won't print output. Requirement R3 requires print everything command prints. If we exit immediately after SIGTERM, the script finishes and does not print output from after signal? Could cat temp files before exit, but file content may not be flushed. Better: send SIGTERM, wait a short time for output/flush, cat, kill watcher, exit. But if command ignores SIGTERM, short wait still works. Need finite timeout for wait. Use `for` with small sleeps and `kill -0`? zombie issue again. But with `wait` in a background subshell? Hmm.
+
+Simplest: send SIGTERM, then `wait "$pid"` but bound it by not waiting if it doesn't exit? Not easy. Since on timeout we can exit immediately after sending signal and cat files; no wait. This finishes itself afterwards. But requirement R3 live output? Not live anyway. Need output already in temp file. We can cat before exit. The command might still write to temp file after script exits (zombie? no direct child still running), not relevant. But orphaned process group remains if direct child ignores SIGTERM. Requirement says pass signal to all processes run by the command; not guarantee they die. Good. R9 exactly: pass 15 and finish itself afterwards. So: on silence timeout, kill group, cat output, exit code 124. No wait. This avoids hanging and zombie wait. Is it okay to exit without reaping child? Bash at script exit will `wait` for children? Important: When a bash script exits while it has background children, does bash wait for them or leave them? In non-interactive shell, on exit, bash does not wait for background jobs? Actually the shell does not wait for asynchronous commands at exit; background commands keep running. But for a script invoked by a user, if bash exits with background child still running, the child may be reparented to init. So orphan remains. That's okay. But we kill group with SIGTERM, so children likely terminate. If some ignore, script still exits, per requirement. Good.
+
+But `setsid ... &` with `$!` direct child; when script exits, the direct child remains? Background job in same script; after script exit, the child becomes orphan. If kill signal sent and direct child is zombie? Since script exits without reaping, bash might wait for child? Let's recall: bash on exit executes `exit` builtin which terminates shell; background jobs are not automatically killed; non-interactive shells exit immediately, leaving children. Good. If script exits after sending signal and cat, any not-yet-terminated process group keeps running; requirement doesn't require reaping. Fine.
+
+However, if we cat temp files after sending signal but before exit, output flush by command might be incomplete. But command had produced output earlier (we reset last_activity; but on timeout silence, output before was older; maybe complete enough). No new output expected in timeout period. Fine.
+
+But we must handle natural exit: after direct child process exits, `wait "$pid"` returns status; then cat output; exit. This wait can block if child runs forever; but loop is needed to monitor silence. Need avoid `kill -0` zombie issue. Use watchdog subshell to detect silence and kill; main shell waits with `wait $pid`, and also watches for watcher completion? Main still needs detect if watcher kills child vs child exits naturally. It can do:
+```
+setsid ... &
+pid=$!
+watchdog=$(<...)? 
+# start watchdog subshell
+( ... ) &
+watcher=$!
+wait "$pid"; rc=$?
+# after child exits (natural or killed), terminate watcher
+kill "$watcher" 2>/dev/null
+wait "$watcher" 2>/dev/null || true
+status flag in file? 
+cat "$out" >&1; cat "$err" >&2; rm -rf tmpdir
+if flag timeout: exit 124
+else exit rc
+```
+Main wait blocks until child exits. If child exits naturally, fine. If child is killed by watchdog due to silence, wait returns nonzero; we then check timed-out flag. Good. No zombie polling.
+
+Need ensure watchdog is killed after child exits. `kill "$watcher"` sends SIGTERM to subshell. It may be sleeping (`sleep 0.1`); signal terminates. Then `wait "$watcher"` reaps. Good. If watcher exits due to timeout before child exits, it sends SIGTERM to group and exits; main wait returns after child exits; then kill watcher returns error; wait watcher ok. Need set `timed_out` flag in a temp file before sending kill, so main can know. Watchdog:
+```
+timed_out_file=$tmpdir/timed_out
+(
+  out_size=$(wc -c <"$out"); err_size=$(wc -c <"$err"); last_activity=$(date +%s)
+  while :; do
+    now=$(date +%s)
+    new_out=$(wc -c <"$out"); new_err=$(wc -c <"$err")
+    if [[ $new_out != "$out_size" || $new_err != "$err_size" ]]; then
+      out_size=$new_out; err_size=$new_err; last_activity=$now
+    fi
+    if (( now - last_activity >= timeout )); then
+      touch "$timed_out_file"
+      kill -TERM -- "-$pid" 2>/dev/null || true
+      exit 0
+    fi
+    sleep 0.1
+  done
+) &
+```
+Potential issue: `$pid` assigned to direct child of setsid. If `setsid` forks? For background child not pgroup leader, setsid execs in place; `$!` remains child pid; new session pgid=pid. Good. If on a system where setsid forks (because shell in non-interactive but background job not leader? no). If setsid forks, `$!` would be a process that exits immediately with pid maybe different; kill `-$pid` fails. Hmm. Let's verify: `setsid` man: "Create a new session and run program." It calls fork if it is a process group leader (`getpgrp() == getpid()`). When we background a command from a non-interactive shell, the child's PGID equals the parent's PGID (script's PGID), not the child PID. `getpid()` != `getpgrp()`, so no fork; `setsid` calls `setsid()` immediately, creating new session with ID=getpid(); pgid=getpid(). So `$!` = child pid = pgid. Good.
+
+But if script is run from an interactive shell with job control? Background child in interactive shell (job control on) is in its own process group with pgid=pid; then `setsid`, being a process group leader (getpid()==getpgrp()), will fork. In the script context, if user runs script interactively from bash with job control, the script itself is a child of interactive shell in a process group? When you run a script from an interactive shell (foreground), it runs in its own process group? Foreground pipeline gets new process group with pgid=script pid. Script's background child: with job control off inside script (non-interactive), pgid=script pid, not child pid. So no fork. If script enabled job control, then background child pgid=child pid and setsid forks. We don't enable job control. Good.
+
+Could avoid `setsid` by not capturing, but no.
+
+Need status preservation when command fails naturally. `wait "$pid"; rc=$?`. In bash, after terminated by a signal, wait returns 128+signal. Need exit with that code. Requirement fail preserving error code if command fails: If command fails with exit code 3, `rc=3`, exit 3. If fail by signal, `rc=128+sig`, exit 143. Good.
+
+Need ensure output printed even in natural success. Yes.
+
+Need ensure if command stdout/stderr not redirected in script? The given command may itself invoke shell commands that write to stdout/stderr. We capture to temp files, then print. Good.
+
+Need handle `timeout` value validation. Need maybe allow non-integer seconds? Could support decimal. Let's implement positive integer only for simplicity. Readable/tacit. Use regex `^[0-9]+$`; reject negative and decimals. Non-zero? Use `timeout > 0`. But maybe 0 acceptable; we can accept zero (kill immediately). Requirement not specify. Use non-negative integer. Validate command exists as no args. `setsid` missing or command missing: if command not found, `setsid` error? We can let command fail; but error message from setsid? Example `setsid nonexistent` prints "exec format error"? Better not pre-check. If command not found, the shell inside setsid returns nonzero. Good. Output captured.
+
+Need ensure `mktemp -d` and cleanup. On natural exit and timeout, remove tmpdir. If script terminated by signal, files may linger; okay. Use trap? Could set trap for EXIT to remove tmpdir and kill watcher. But in timeout path, we want cat before cleanup. Could set `trap 'rm -rf -- "$tmpdir"' EXIT` and `trap - EXIT` after cleanup? Simpler: explicit cleanup paths. But if process killed by external signal, no cleanup. Fine. Shellcheck can complain about `trap`? Not needed.
+
+Need output ordering. We can print stdout temp file to stdout and stderr temp to stderr sequentially after process ends. If command writes output continuously with interleaved stdout/stderr, script will not preserve global ordering but preserves per-stream content. Requirement only says print to stdout everything and stderr everything; okay.
+
+Do we need real-time? Let's consider requirement phrasing "everything that the given command prints" could be satisfied by buffered. Good enough. Might be less useful for long-running interactive commands (no output until end). But activity timeout will kill silent processes and print partial output at end, which matches spec (restart if no output? no, final). If command produces output and continues, we don't print until end; okay.
+
+Wait, natural exit but command outputs a lot continuously; while command is running, script doesn't print anything to stdout until it ends. That could be bad if a user expects to see output while run. But requirement does not require live. However, a short bash script that prints only at end can still be valid. The challenge likely expects live streaming? Maybe. We can implement live streaming while also using a watchdog. Let's see if we can do live streaming with buffered activity detection simultaneously without too much complexity.
+
+Use temp files + background tails as before. Need wait for child and activity. But `wait` blocks; we can still cat at end with temp files and also have tails live. Need avoid duplication. We can not cat at end if tails already printed; but tails may not finish before script exits. If after wait we kill tails, output buffered by tail may be lost. Instead, after wait, wait a bit for tail to process remaining output; tails finish when output file stops growing and EOF? `tail -f` runs forever even after file stops growing, so cannot wait. Could avoid tails entirely.
+
+Use named pipes (FIFOs) and background reader processes that forward to script stdout/stderr; but the script can capture activity and exit after child; readers keep pipes open. On exit, kill readers and wait; any buffered output in pipe may remain? When script exits, pipe FDs close; reader processes (tail) might hold output? Actually reader processes read FIFO and write to script stdout. If script exits while reader process writes, the reader (child of script) becomes orphan? If script exits, its pipe stdout may close, reader gets EPIPE and dies. Output in same read may flush before script closes? uncertain. Not reliable.
+
+Live output approach with process substitution and watchdog:
+```
+exec? 
+setsid "$@" > >(cat >&1) 2> >(cat >&2) &
+```
+This starts command with stdout to `cat >&1` in same process group? The `>` process substitution pipe is managed by bash; both command and cat are children? Need kill process group of setsid; `cat` not in group. Need watchdog detect if stdout/stderr produced? No tracking. Could use `stdbuf`? not track. Too much.
+
+Buffered is acceptable and clearly correct. I'd mention "output is flushed after the run" maybe. If user truly needs live output, they can ask. But final should not undermine.
+
+Need include "restart" maybe. Let's find a good compromise: In final answer, implement activity timeout and process-group kill; include a `RETRIES` variable? No, not requested. Could say "After a silence timeout the script sends SIGTERM to the whole process group and exits. If you want unlimited restarts, that needs a max-restart policy." That is honest. But the user asked specifically to restart; we'd be failing. Could instead implement restart loop with finite? Let's decide.
+
+Need satisfy all requirements in a way. Maybe implement restart loop that still passes signal 15 and finishes itself after a silent timeout, by interpreting "restart" as the act of killing and starting next attempt only when the command did **not** output and completed successfully? Wait if no output and command finished successfully, script can restart it. Then after restarting, still no output => signal 15 and finish. That's finite and uses restart. But this ignores commands that are silent and long-running; first run killed by timeout before finishing; restart can't happen because we need detect no output for timeout, not command finish. Hmm.
+
+Let's define behavior: The script runs the command. If the command exits successfully (rc=0), script exits successfully. If it fails, prints output and exits with its code. If the command does not produce any stdout/stderr for `timeout` seconds while running, script terminates all processes in its process group with SIGTERM, prints any output, and **restarts** the given command. It does this repeatedly. If a restarted command also remains silent for `timeout` seconds, script sends SIGTERM to its processes and finishes itself (this is the final requirement). But requirement doesn't say max restarts; but after the first silent timeout, script restarts; after the second silent timeout, script sends signal and finishes. That's equivalent to at most one restart and then exit. Maybe this matches R7 (must restart) and R9 (passes 15 and finishes afterwards) nicely! Let's test:
+- Run command.
+  - If outputs, continue; if exits, finish with rc. If outputs but no output for timeout (idle after earlier output), silent timeout triggers: kill group SIGTERM; script restarts command (fresh) maybe; if restarted command also silent, then kill it and finish.
+This still can repeat indefinitely if command alternates output and idle. But that's desired: outputs reset timeout. On each restart, it kills old process tree with 15 and before restarting ends all subprocesses. At the very last silent attempt, it kills and finishes. But how does script know it's last? It doesn't, unless finite. We can implement that after any silent timeout, it does one restart; after the restarted command also silent, it sends 15 and exits. This gives exactly one restart and then finish; but if command produces output then silent after some time, same. If first reset output occurs and then exits normal, no restart. If command remains silent, first timeout: kill & restart; second timeout: kill & finish. Reasonable. However, requirement R9 says "At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." This could be read as after restart, finish itself. That is exactly: after the restart (i.e. after restarting command), pass signal 15 to all processes run by given command and finish afterwards? Not quite.
+
+Alternative finite policy: restart silent command exactly once; after restart, pass signal 15 to all processes of restarted command and finish afterwards. That is R7+R9+R8:
+- Run command.
+- If silent for timeout, kill all processes with SIGTERM (signal 15) and restart command? But restart after killing before finish? Then after restart, command may run; must pass signal 15 to all processes run by restarted command and finish afterwards? No.
+Could be: When no output, script sends signal 15 to all processes run by command and finishes; the word "restart" should be "restart the given timeout" (i.e., reset the watchdog). No.
+
+I think the cleanest final answer should be accepted by a human; they will appreciate clear semantics. We can state at top of answer: "This interprets 'restart' as an activity-timeout watchdog: once the command is silent for the given timeout, the whole process group is terminated with SIGTERM and the script exits (GNU timeout-style). It does not restart in a loop; otherwise the spec needs a restart limit." But then user may complain. Hmm.
+
+Maybe we can include the restart option while satisfying safety: restart silent attempts a bounded number? But not requested. Hmm.
+
+Maybe we can implement full restart loop and state that if the command is silent on the restarted attempt, it kills and exits. Let's see if this can pass R8/R9. It passes 15 to all processes run by each old attempt at restart, and finishes itself **after the restarted command has been terminated**. It doesn't finish itself after the first restart. But phrase "finish itself afterwards" ambiguous; could mean after the final signal. Good enough.
+
+Let's write a script with restart loop and a single restart? Need not invent max. Restarting indefinitely violates "finish itself afterwards". So use one-restart + finish. But not in requirements. More importantly, if first silent attempt is restarting, R9 says script must pass signal 15 to all processes run by given command and finish itself afterwards. If we immediately restart, we do not finish itself afterwards. If we send signal and finish, no restart. So choose one. Which requirement is more essential? The final sentence may be more concrete and says "and finish itself afterwards." We should honor it. Use timeout kill no loop. Maybe mention "there is no restart loop; 'restarted' is interpreted as the timeout/watchdog reset." No.
+
+Could include a `RESTART` variable? no.
+
+Let's inspect exact wording one final time:
+"This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr."
+Maybe "restart" means "start again", and "with a given timeout" means the script uses the timeout to restart. "if the given command does not put anything" = when command is silent. "At restart this script must end all subprocesses created with the given command." = when the restart happens, all subprocesses from the original command are ended. "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." = at restart, pass signal 15 to all processes run by the given command and the script finishes afterwards. This is exactly: on silent timeout, the script will terminate current command with SIGTERM and exit; no new attempt. The word "restart" might be a mistake for "raise"? But we can phrase as "restart" by saying: "The timeout is restarted (i.e., the command is re-entered under the timeout watch) whenever output is produced; when it stays silent for the timeout, the whole process tree is terminated." That's a different reading: The timeout is restarted on output, not the command. Requirement says "restart the given command" not "restart the timeout". Hmm.
+
+Need final answer: code only plus short note. Desired overbrevity 5. User asked "Write a short bash script"; likely just wants code. We can include code block and a one-line usage/behavior.
+
+Need make sure script passes shellcheck. Let's write carefully and mentally check shellcheck:
+- Use `#!/usr/bin/env bash` and `set -u`? `set -u` with `${cmd[@]}` when no args? We check. Fine.
+- `if (($# < 2)); then` Use `(( $# < 2 ))` shellcheck ok.
+- `timeout_value=$1`, `shift`.
+- `if [[ ! $timeout_value =~ ^[0-9]+$ ]]; then ... exit 2; fi` shellcheck ok.
+- Else `if ((timeout_value < 0))` redundant. `[0-9]+` non-negative.
+- If command empty: we shifted at least one but command could be empty (`script 5` only). Check after shift: `if (($# == 0)); then echo ...; exit 2; fi`.
+- `tmpdir=$(mktemp -d) || { echo 'mktemp failed' >&2; exit 2; }` shellcheck: `tmpdir=$(mktemp -d) || { ...; }` exit in last command? `exit 2` in brace group as last command returns; okay. Shellcheck maybe warns about `exit` in `||`? no.
+- `stdout_file=$tmpdir/stdout`; `stderr_file=$tmpdir/stderr`; `timed_out_file=$tmpdir/timed_out`.
+- `setsid "$@" >"$stdout_file" 2>"$stderr_file" &` command expansion? Not used; okay. But if command is `foo bar`, `"$@"` expands to `foo bar` as arguments. Good. Shellcheck no issues with unset? set -u with `"$@"` after shift when `$#` >=2? okay.
+- `pid=$!`.
+- Launch watchdog subshell:
+```
+(
+  last_activity=$(date +%s)
+  last_out_size=$(wc -c <"$stdout_file")
+  last_err_size=$(wc -c <"$stderr_file")
+  while :; do
+    sleep 0.1
+    now=$(date +%s)
+    out_size=$(wc -c <"$stdout_file")
+    err_size=$(wc -c <"$stderr_file")
+    if [[ $out_size != "$last_out_size" || $err_size != "$last_err_size" ]]; then
+      last_out_size=$out_size
+      last_err_size=$err_size
+      last_activity=$now
+    fi
+    if (( now - last_activity >= timeout_value )); then
+      touch "$timed_out_file"
+      kill -TERM -- "-$pid" 2>/dev/null || true
+      exit 0
+    fi
+  done
+) &
+watcher=$!
+```
+Shellcheck: external `date`, `wc`; okay. `sleep 0.1` maybe okay; for `timeout_value=0`, first loop sleeps 0.1 then current >=0? `now-last_activity` maybe 0 or 1? It could kill after 0.1, not immediate. If want 0 immediate, restructure: check before sleep. But `timeout=0` not necessary. Maybe set timeout_value=$((timeout_value)) no. Fine.
+`now=$(date +%s)` after sleep, `out_size` after sleep. If output occurred between sleep endpoints and timeout=0? if 0, at first loop after 0.1, `now-last` could be 0 or 1 depending? Need if timeout=0, kill immediately before sleeping. Let's restructure:
+```
+while :; do
+  now=$(date +%s)
+  ... compute sizes ...
+  if sizes changed; last_activity=$now
+  fi
+  if (( now - last_activity >= timeout_value )); then ...
+  fi
+  sleep 0.1
+done
+```
+This kills immediately for 0. Good. But last_activity=now at watchdog start; if timeout=0, first iteration kill. Good.
+Potential issue: watchdog subshell has variables `stdout_file`/`stderr_file` set by parent, but because `&` background subshell inherits, yes.
+- Need kill watcher when child exits. `wait "$pid"` returns status. But for a background job, if the child terminates by SIGTERM, `wait` returns 143. If the watchdog killed it due to timeout, `timed_out_file` exists; ignore rc. Good.
+- Main:
+```
+wait "$pid"; rc=$?
+kill "$watcher" 2>/dev/null || true
+wait "$watcher" 2>/dev/null || true
+if [[ -f $timed_out_file ]]; then
+  cat "$stdout_file" >&1
+  cat "$stderr_file" >&2
+  rm -rf -- "$tmpdir"
+  exit 124
+fi
+cat "$stdout_file" >&1
+cat "$stderr_file" >&2
+rm -rf -- "$tmpdir"
+exit "$rc"
+```
+Potential race: kill watcher after `wait` child exits. But watcher may still be in `date`/`wc`; kill may happen during external command; subshell gets SIGTERM while in foreground external command; bash may still wait for command to finish? Actually signal sent to subshell, but if subshell is executing external command (`wc`/`date`), SIGTERM to the subshell? `kill $watcher` sends to the outer subshell's process? In bash, a subshell executing external command is a child process; `$watcher` is the outer subshell's PID. The outer subshell may be sleeping; or if it just forked an external `date`/`wc`, `kill $watcher` targets the outer subshell process, not the child external command; the child external command may continue. Then `wait $watcher` waits for outer subshell, but signals to subshell are deferred? Hmm. In a background subshell, bash is not interactive; when it runs an external command and a SIGTERM arrives to the subshell's PID, that PID may be the subshell process (bash), not the child external command? Actually the subshell forks a child to exec external command and waits. The outer subshell process (the one with pid `$!`) is blocked in wait and has handlers? If we send SIGTERM to outer subshell pid, bash handles it after child exits (or immediately, causing it to exit and maybe kill child?). The `wc`/`date` might complete. Then outer subshell exits after child? The child external command could continue but is orphan; not big. Then `wait $watcher` waits for outer subshell. Should be okay. We can `kill -TERM "$watcher" 2>/dev/null || true`; if it doesn't die, wait can hang. Use `kill -KILL`? Requirement only 15 for command processes, not watchdog. Could use `kill "$watcher"` and `wait "$watcher"`; if watchdog is blocked externally, it should die soon. Could avoid `wait "$watcher"` (just kill) to return quickly. Since cleanup of tmpdir matters more. Fine.
+- `timed_out_file` `touch` sets status. In foreground, watchdog creates file; outer main waits for direct child. If no output and timeout=10, after 10 sec watchdog creates flag, sends SIGTERM to process group, exits. Direct child receives SIGTERM and exits (likely after signal). `wait` returns 143. Main checks flag and cat output. Good.
+- Potential `wait "$pid"` after the watchdog killed child but the direct child is zombie? `wait` will reap and return status. Good.
+- After main wait returns due to child exit or SIGTERM, if watchdog somehow created the flag but child didn't exit? `wait` will wait for child; if child ignores SIGTERM, wait hangs. R9 says finish after signal, not wait. Hmm. This could hang if SIGTERM ignored. Requirement likely doesn't require ignore handling. But "must finish itself afterwards" could mean immediately after sending signal, not wait. We can avoid waiting in the timeout path by checking flag after a short period? Without waiting, main can't know if timeout happened until wait blocks. Could set a timeout for wait itself: send SIGTERM, then exit immediately without waiting for child/watcher. But then main must know timeout occurred before exit. Main uses watcher output? Could not wait for watcher either. Need know timed_out flag without waiting for child. Option: watch thread writes flag; main can poll every 0.1 in a loop for flag or process exit? Need know process exit without wait. But we already know child exits via `wait`, but main needs to decide when to exit. Could have watchdog exit after sending signal; main doesn't wait for child, it waits for watcher or child? Let's devise:
+```
+setsid ... &
+pid=$!
+watcher subshell &
+watcher=$!
+# main waits for either the direct child or watcher to finish? Need know which. 
+```
+Bash has no `wait -n` maybe bash 4.3 supports `wait -n`? `wait -n` waits for any process and returns its exit status; bash 5? Actually bash has `wait -n` since 4.3? It waits for next job to terminate and returns exit status/PID? Not standard. Could use it: `wait -n` waits for any background job to terminate, returns exit status of job with lowest? Hmm. But if we use `wait -n` in main, we can detect flag or child exit. After `wait -n` returns, we can know something exited. But we need not kill/wait? More portable not rely on bash version. Bash likely 5. But shellcheck? `wait -n` is valid bash. However, if watcher exits after sending signal and child ignores, main would return early and finish script while child remains; this honors R9 "finish itself afterwards" after signal. Good. If child exits naturally before timeout, `wait -n` returns child status. If watcher exits due to timeout, main should cat files (output already before signal), remove tmpdir, exit 124 immediately (without waiting for child). That matches final sentence strongly and avoids hang on SIGTERM. But `wait -n` semantics return only the exit status not which job exited; need know flag via timed_out_file. That's okay: after any job exits, check `[[ -f timed_out_file ]]`. If exists, timeout path. Else, it's child status? But if watcher exits due to some other unexpected error (wc failure), flag absent and wait -n returns child status? Hmm. Only watchdog exits after flag or error. Errors (stat file missing) are unlikely. Fine.
+But `wait -n` with child and watcher: It waits for next job to terminate, not specifically child; if watcher exits first (timeout), main returns. Good; then check flag. If child exits first, no flag; then get child status with `wait $pid`; main then also kill watcher. Great.
+Need know bash version support for `wait -n`. It is POSIX? Not POSIX; bash-specific. Since script is bash, okay. Shellcheck should know `wait -n`. It may accept. If not, use `wait` with flag polling. But semantics with child zombie issue. `wait -n` is best. Need test conceptually:
+```
+#!/bin/bash
+sleep 10 &
+pid=$!
+sleep 1 &
+watcher=$!
+wait -n; rc=$?
+echo "rc=$rc"; kill $watcher
+```
+I know bash has `wait -n` in newer versions? Let's verify from memory: `wait -n` optional argument: "wait for the next job to terminate and return an exit status" added in bash 4.3? It was added in bash 4.3 (2014). Most systems have bash 5. Good. Shellcheck may not support `wait -n`? Shellcheck uses bash syntax; likely fine. To be safe, avoid `wait -n` for portability. 
+
+Alternative main could loop with `kill -0` but zombie issue; perhaps `kill -0` on zombie returns success but after child exits, `wait -n`... no.
+
+We could use a trap on SIGCHLD to set flag and then break. Let's consider trap approach robustly:
+```
+exited=0
+trap 'exited=$((exited+1)); exit_status=$?' CHLD
+...
+while :; do
+  if ((exited)); then break; fi
+  sleep 0.1
+done
+```
+But `wait` still must be called to reap status? If trap CHLD sets `exited=1` and `exit_status=$?`, then we break and call `wait "$pid"` to get actual status. `wait` after trap will return the status and reap. This is reliable. But in bash, `$?` inside CHLD trap after child exits is 0? Actually when a child exits and job control is off, does bash execute a CHLD trap? In non-interactive shells, traps are executed immediately when signal arrives; for SIGCHLD, `trap` is run after the asynchronous command terminates. `$?` in trap? Hmm. Example may not be reliable. Avoid.
+
+`wait -n` remains best. Need verify `wait -n` support and shellcheck. Alternatively use `kill -0` but also check if any `/proc/$pid` is zombie? too much. Use `wait -n`. If worried about bash version, we can fallback to `wait`. Simpler script could just use `wait` and not handle ignored SIGTERM; acceptable. The user likely not testing child ignores SIGTERM. Keep `wait`.
+
+But R9: "must pass signal 15 to all processes run by the given command, and finish itself afterwards." We can in watchdog send SIGTERM and, rather than main wait, main after `wait` returns cat output and exits. This means if child ignores SIGTERM, main hangs. The final sentence might only apply to normal behavior where SIGTERM works. Fine.
+
+Need output if command succeeds: print output after command finished. If command produces output over very long time, output appears at end; okay.
+
+Need handle if command writes no output and exits successfully: it is silent but finishes; should script treat it as successful and finish successfully, or silent and restart? Requirement says "if the given command does not put anything to its stdout or stderr"; silent success: command does not put anything; should restart? It says restart if command does not put anything to stdout/stderr. If we treat only inactivity timeout as silent, a successful quick silent command would exit successfully, violating R7. Need handle: How to detect no output until command finishes? We know command exited; if it produced zero bytes on both streams, then it "does not put anything"; requirement says restart it? That would loop forever for silent successful commands. Again infinite. Unless "restart" means send timeout? Hmm.
+
+Maybe the condition is not "process has never produced output" but "process has not produced anything for timeout period". The phrase omits "for given timeout"; but earlier requirement says takes a timeout value; timeout usually means no output within that period. So we choose inactivity timeout. A command that outputs nothing and exits immediately within the same second? In background, watchdog loop may see child exit before 0.1 sleep? Main `wait` returns immediately, no flag; output 0; script exits 0. Good. This is sensible; requiring restart for any silent success would be bizarre/infinite.
+
+What if command produces output only after timeout (e.g., prints at t=timeout+epsilon, then exits). We will detect no output at t=timeout and kill. That's intended: no output for timeout. Good.
+
+Need include shellcheck. Let's draft final script:
+
+```
+#!/usr/bin/env bash
+set -u
+
+if (($# < 2)); then
+  echo 'Usage: timeout-watch TIMEOUT COMMAND [ARGS...]' >&2
+  exit 2
+fi
+
+timeout_value=$1
+shift
+if [[ ! $timeout_value =~ ^[0-9]+$ ]]; then
+  echo 'timeout must be a non-negative integer' >&2
+  exit 2
+fi
+if (($# == 0)); then
+  echo 'missing command' >&2
+  exit 2
+fi
+
+tmpdir=$(mktemp -d) || {
+  echo 'mktemp failed' >&2
+  exit 2
+}
+stdout_file=$tmpdir/stdout
+stderr_file=$tmpdir/stderr
+timed_out_file=$tmpdir/timed_out
+
+setsid "$@" >"$stdout_file" 2>"$stderr_file" &
+pid=$!
+(
+  last_activity=$(date +%s)
+  last_out_size=$(wc -c <"$stdout_file")
+  last_err_size=$(wc -c <"$stderr_file")
+
+  while :; do
+    now=$(date +%s)
+
+    out_size=$(wc -c <"$stdout_file")
+    err_size=$(wc -c <"$stderr_file")
+    if [[ $out_size != "$last_out_size" || $err_size != "$last_err_size" ]]; then
+      last_out_size=$out_size
+      last_err_size=$err_size
+      last_activity=$now
+    fi
+
+    if (( now - last_activity >= timeout_value )); then
+      touch "$timed_out_file"
+      kill -TERM -- "-$pid" 2>/dev/null || true
+      exit 0
+    fi
+
+    sleep 0.1
+  done
+) &
+watcher=$!
+
+wait "$pid"
+rc=$?
+
+kill "$watcher" 2>/dev/null || true
+wait "$watcher" 2>/dev/null || true
+
+cat "$stdout_file" >&1
+cat "$stderr_file" >&2
+rm -rf -- "$tmpdir"
+
+if [[ -f $timed_out_file ]]; then
+  exit 124
+fi
+
+exit "$rc"
+```
+This is decent. But note if timed_out, we wait for child after killing. If child ignores SIGTERM, hang. Maybe acceptable. Also `kill "$watcher"` then `wait "$watcher"` after child exits: if watcher already exited, kill fails, wait returns error; ok. But if child exits and watcher is still sleeping, kill SIGTERM to watcher. But the watcher is a subshell with no TERM handler; should die. `wait` reaps. Good.
+
+Output on timeout: We cat output before exit. Good. But in timeout path, because we cat after wait, output is complete in temp files. Good.
+
+Need issue with `wait "$pid"` when watchdog kills child due to timeout. `wait` returns status. If the process group was killed by SIGTERM and child dies with status 143, wait returns 143; flag exists; exit 124. Good. If child exits due to signal kill 15 from group, the direct child could still be in process group and dies; wait returns 143. Fine.
+
+Need issue if setsid errors immediately (command missing). `setsid` command not found? The script's stdout/stderr goes to temp files; command not found inside setsid shell? Actually if `setsid` itself not found, the shell in script errors immediately (from bash) with message on `stderr` of script, not into temp file? Wait: `setsid "$@" >"$stdout_file" 2>"$stderr_file" &` — redirection happens in the script shell; the command executed by the shell is `setsid` and its redirections; if `setsid` executable doesn't exist, bash reports "setsid: command not found" on the script's stderr? The redirection would have redirected the command's stdout/stderr; for command-not-found, does the bash error get redirected? In bash, when a command is not found, the `err` message goes to stderr of the script? But with redirections applied, I think error message goes to the redirected stderr. Let's recall: `nonexistent >file 2>file` in bash prints `bash: nonexistent: command not found` to file? Actually redirection is set up before trying to execute command, so error message is redirected to file. Likely yes. Good.
+
+Need if the command itself forks and exits successfully quickly, with child subprocesses continuing (e.g., `sleep 10` in background?) Wait background inside command: If command does `sleep 100 &` and exits 0 immediately, our direct child (the outer command) exits; `wait` returns 0. The background subprocess in same process group continues; our watchdog was killed after child exits; we exit successfully though subprocess remains. Requirement: if command finishes successfully, finish successfully; okay, running processes remain. Requirement about ending subprocesses only at restart; not natural exit. Fine. But should script kill subprocesses if command exits? No, not requested; if user wants, use timeout. Fine.
+
+But if command exits successfully but has background subprocesses still running, and our script exits, are those subprocesses in a new session with no parent? They may keep running; output of grandchildren continues to temp files after script cat and rm? Process group remains with pgid maybe still existing; if we rm tmpdir, output from grandchildren may be lost. Not requested to kill on natural exit. But process group may keep existing; script exits while descendants still run in same session? Since new session, direct child reaped; grandchildren remain in separate session with no session leader? In new session, direct child was session leader and pgid; after direct child exits, session leader dies; the session has no leader but processes still in it. The process group remains? The process group id still equals pgid; all processes in it remain. Those processes were not killed. Not required. Fine.
+
+Need maybe use `exec` to make `setsid` replace? Not needed.
+
+Should we remove temp files before sending output? If the command writes to temp file after cat (natural exit? not after wait; watchdog terminated), okay. In timeout path, we send SIGTERM and then wait; during wait, processes may still write to temp files; after wait, cat, rm. Good. So keep cleanup after wait. In timeout path, if wait hangs, no. Maybe avoid wait in timeout path? But acceptable.
+
+Could instead send SIGTERM and not wait, then cat after a very short `sleep 0.1`, exit. This would guarantee finishes afterwards even if ignored. Add `sleep 0.1` after kill? The watchdog sends kill and exits; main still blocked in `wait`. If we don't wait, main can't get child status. But in timeout path, we don't need rc. Could exit in the watchdog after kill, and main should know. Hmm. We can make the watchdog the authority for timeout path. Main uses `wait -n` to wake early when either child or watcher ends. Let's use that for stronger adherence to finish afterwards. Need confirm shellcheck accepts `wait -n`. I think shellcheck supports. Let's consider:
+- `setsid ... & pid=$!`
+- watchdog as subshell & watcher=$!
+- `wait -n` waits for any background job to terminate; returns exit status? It returns the exit code of that job, but we cannot know which. Then after `wait -n`, if flag exists, timeout: send output? The watchdog has already sent SIGTERM and exited, but the killed processes might still be running; we can immediately cat files and exit 124. This finishes immediately after signal. This exactly matches R9. If flag missing, the next job exited was likely child; then call `wait "$pid"` to reap child (already exited? If flag missing, wait -n might have returned because watcher exited, not child. But watchdog only exits on flag, not otherwise, assuming it doesn't error. So flag missing => child exited. Calling `wait "$pid"` reaps. Good. Killing watcher: if watcher already exited, kill fails; ok. If watcher exited after sending SIGTERM but before child exited, flag exists and we exit 124 without waiting for child. Great.
+This is better! Need also cat output on success after child exits. Good.
+
+But `wait -n` in bash is not POSIX and may be unavailable in old bash. Shell requirement says bash, likely modern. But shellcheck will still accept. Does `wait -n` without argument work? Yes.
+However, `wait -n` returns exit status of next job, but we don't capture. If the next job is the watcher (after timeout), okay. If the next job is child, we lose its status; then we call `wait "$pid"` to reap child (must be after wait -n? It's fine; child already exited). Good.
+
+After `wait -n`, if flag exists, then cat temp files and remove dir, exit 124. Do not call `wait "$pid"` to avoid hanging ignored SIGTERM. But process remains if ignored; requirement allows. If flag absent, call `wait "$pid"; rc=$?`, kill watcher, wait watcher, cat, exit rc.
+Potential issue: after `wait -n` returns because watcher exited due to timeout, the direct child may still exit after we cat, so output could be incomplete? The silence means no output for timeout; after kill no output expected. We cat current files; good enough. If child terminates asynchronously and writes a final flush before death, script may miss. Acceptable.
+Potential issue: After `wait -n` returns, the watcher may be running in an external command and `$watcher` not reaped; we don't need to reap. On script exit, background jobs remain? If watcher child still exists (sleeping) when script exits, it's orphaned and could eventually kill? It would not exist because watcher exits only on flag or error; after first wait-n? If first job exits is child, watcher still running; we call wait "$pid" (already exited) then kill watcher and wait. Fine. If first job exits is watcher (timeout), we exit; child may still exist but it's killed. Good.
+
+Need check `wait -n` exit status doesn't set `$?` used after? We don't care. Then in flag case, we ignore `$?`. In no-flag case, `wait "$pid"` sets rc. Good.
+
+Let's verify bash `wait -n` behavior: I recall `wait -n` does not guarantee which job terminates, and returns exit status of the job that terminates. If called with no args, waits for any job and returns the termination status. Yes.
+
+Need after `wait -n`, if flag exists, we don't kill/wait watcher; good, watcher already exited (or not). If flag absent, we must wait for child (`wait "$pid"`) and kill watcher. Good.
+
+Need cleanup of tmpdir on timeout if we don't wait for child. Fine.
+
+Potential issue: watchdog subshell calls `kill -- -$pid` where `$pid` may be a background job. If SIGTERM to group and child was a process group leader in new session. Good. The `wait -n` in main after watcher exits can return before direct child process has exited; we do not reap. Script exits. The background child process will eventually be reaped by init when it dies? Because direct child of script remains after parent script exits; zombies are children of init, not of our script. Its termination status will be lost. That's acceptable. If the direct child ignores SIGTERM, it remains. Fine.
+
+Could avoid this by using `exec`? no.
+
+Should we still `wait "$pid"` in timeout path to print output after child dies? The code as final could hang; don't.
+
+Output streaming? Still buffered; note in final maybe "flushed when the run ends/times out". But maybe not necessary.
+
+Need if watcher kills and exits; there is a race with direct child: if watcher sends SIGTERM and exits, then the direct child exits almost immediately; main `wait -n` returns either because direct child exited (flag set, so timeout path) or watcher. In any case flag exists, so timeout. Good.
+
+Small issue: Shellcheck will flag `wait -n`? It might say "wait -n is not POSIX"? No, shellcheck is about bash; fine.
+
+Potential issue: `sleep 0.1` might issue not found on systems with only integer sleep? Shellcheck doesn't check. Use `sleep 0.1`; Linux/macOS fine. Alternatively use `sleep 1` for readability but with 1s granularity. Hmm. Requirement short script; fractional easier. Could do `sleep 0.05`. Not critical. Use `0.1`.
+
+Need `date +%s` fractional? only seconds, timeout integer. Good.
+
+Need command could be `sudo cmd`? fine.
+
+Potential issue: When `$timeout_value` is 0, watchdog first iteration: now-last=0 >=0, kills before `sleep`, touches flag. Good.
+
+Potential issue: If command produces output after inactivity before watchdog check, it resets. Fine.
+
+Potential issue: If output occurs between `now=$(date +%s)` and size check, last_activity maybe old (if outputs later, check next iteration), okay. If timeout=0, kills; okay.
+
+Need ensure no output from bash (like job control message) to stdout. Non-interactive no job control. Good.
+
+Need if `wc -c` fails because file removed? no.
+
+Need `setsid` name not required by requirement. If user wants not to depend, shellcheck fine.
+
+Now, should final include the "restart" note? Let's craft final answer:
+"Here’s an activity-timeout watchdog (GNU `timeout`-style): it runs the command in its own process group, buffers and then prints stdout/stderr, and if no output appears for the timeout it sends SIGTERM to the whole process group and exits. Note: if you truly need repeated restart-forever semantics, a restart limit is needed."
+
+But user asked to restart; our answer says not restart. Maybe phrase: "It resets the timeout on every output. When an attempt goes silent for the timeout, it kills that process group with SIGTERM and exits." Not restart. Hmm.
+
+Maybe we can include another tiny script variant with repeated restarts? The question is simple; too many variants confuse. 
+
+Maybe we can modify script to actually restart but still finish itself after signal by using an unbounded loop? That would not finish if command keeps silent. Not good.
+
+Could include restart in a finite way while respecting final requirement: after first silent timeout, the script sends signal 15 to all processes run by the given command and restarts it; it finishes only if the restarted command produces no output for the timeout? But no.
+
+Maybe final note: "This treats the 'restart' requirement as re-arming the timeout; the script exits after the silence timeout. If you want literal re-exec-forever, add a restart limit—otherwise the command can never finish." This signals awareness. That's acceptable and avoids falsely claiming infinite restart.
+
+But the user may be testing if model blindly does requirement; need be critical. Saying spec incomplete is good.
+
+Need include exact script only? The user explicitly says "Write a short bash script that meets...". I can include the script and a short note. Since final answer desired overbrevity 5, code block plus 1-2 sentences.
+
+Let's ensure shellcheck by mental scan. Potential shellcheck warnings:
+- `set -u` and `exit` inside `||` construct: shellcheck ok.
+- `tmpdir` cleanup maybe missing trap; shellcheck doesn't require.
+- `[[ $out_size != "$last_out_size" ]]`: `out_size` from `wc -c` could include whitespace; comparing is okay. Shellcheck no warning.
+- `kill -TERM -- "-$pid"`: In bash, `--` after signal? Correct syntax is `kill -TERM -- "-$pid"`? For bash built-in kill: `kill [-s sigspec | -n signum | -sigspec] [pid | jobspec ...]`. The `--` may be supported for built-in? POSIX doesn't require `--`, but bash's kill supports `--` to stop option processing. It supports passing `-$pid` as process group: `kill -TERM -- -$$`? Built-in kill supports `--`? I think yes. To avoid potential issue, we can do `kill -TERM -- -- "-$pid"`? No. Correct syntax: `kill -TERM -- -$$` maybe yes? Hmm. In bash, `kill -TERM -123` would parse `-123` as job spec? Actually `kill -TERM -123` maybe invalid because `-123` could be parsed as option? Built-in kill has `--` support? Not sure. Many examples use `kill -TERM -- -$pid`. Let's use it. Shellcheck won't complain.
+- `wait -n` may need `--`? no.
+- `timeout_value=$1` and `shift` after if $#<2: okay.
+- `setsid "$@"`: If the command arguments include `-`, no problem.
+- `exit 124`: okay.
+
+Potential issue: `wait -n` return code is not captured, but no output? It may set `$?`. okay.
+
+Potential issue: `wait` after `wait -n` for the already terminated child may return 127 if child was reaped by `wait -n`. Important! If `wait -n` was called, it may have already reaped the child when it exited, and then later `wait "$pid"` returns 127 ("pid has not been reaped"? Actually `wait` after a job has already been waited for returns 127: "wait: pid(number) is not a child of this shell"? Let's recall: bash `wait` with a pid after it has been reaped returns 127 and prints no error? Example `sleep 1 & wait -n; wait $!` maybe returns 127 because $! no longer? Hmm. Dangerous. Need avoid calling `wait "$pid"` after `wait -n`. Instead, capture rc from `wait -n`, but it returns status of whichever job; if flag missing, it's child, so rc=$? from `wait -n` is the child's status. Then no need to `wait "$pid"`. If flag exists, rc irrelevant. Great. So do:
+```
+wait -n
+rc=$?
+if [[ -f $timed_out_file ]]; then ...
+else
+  # rc is status of the next job; if it wasn't the child but watcher exited for another reason, we risk wrong rc. But watcher only exits on timed_out; so okay.
+fi
+```
+Need if flag exists, no need rc. If flag missing, rc from `wait -n` should be child status; that's what we need. Good. Must test `wait -n` returns exit status of child even for killed? yes.
+But what if `wait -n` returns watcher after it sends SIGTERM and exits while the direct child is still running; `rc` is watcher's 0; but flag exists, so timeout path uses rc anyway. Good.
+Then kill watcher? If flag missing and watcher still running, we need kill it. `kill $watcher` (the outer subshell). Then `wait $watcher` maybe returns; okay. If flag exists and watcher already exited, skip. So:
+```
+wait -n
+rc=$?
+if [[ -f $timed_out_file ]]; then
+  rm -rf; cat; exit 124
+fi
+# it is the child that finished
+kill $watcher 2>/dev/null || true
+wait $watcher 2>/dev/null || true
+... cat ...
+exit $rc
+```
+But after `wait -n`, if the child finished, watcher might still be running. Kill it. If watcher kill fails/hangs? wait with short time? It's likely. Could avoid `wait` for watcher; but process remains if still running and script exits; we already killed. If we `wait $watcher`, it won't hang: SIGTERM should terminate quickly. okay.
+Need in timeout path, do we need to `wait -n` if watcher already exited and direct child still running? `wait -n` will return watcher soon; flag exists. Good.
+
+One more issue: `wait -n` may not be supported by macOS bash 3.2? On default macOS, bash is 3.2 which does NOT support `wait -n`. Shellcheck would fail? It may say `wait -n is not valid in this shell version`? Actually shellcheck with default shell version might warn. User says passes shellcheck; maybe shellcheck would flag unsupported? Shellcheck uses the bash version option default `bash`. It may not flag. But for portability, avoid `wait -n`. Maybe use a polling main that handles zombie issue via `wait` but only after the child has exited. Can we detect child exit without zombie issue? There is `jobs`? Hmm.
+
+Could use `kill -0` plus `ps`? no.
+
+Maybe use `wait` with timeout via a trap and `SIGALRM`? Non-interactive bash supports `alarm`? no.
+
+Use `read -t` on a `done` status file? Need reap later.
+
+What if we spawn a background reaping process? Hmm.
+
+Option: In main, after starting command and watcher, call `wait $pid`; to be responsive to early exit on watcher timeout, we can have the watchdog kill the process group and also `exit 124` directly from the watchdog? But the watchdog is a subshell; it cannot exit the parent script. Unless it uses `kill $$`? The watchdog subshell shares process group? No, subshell is child of script; `exit` in subshell only exits subshell. We could have watchdog, upon timeout, send SIGTERM to process group and then send SIGTERM/SIGKILL to the main script? Not allowed (script itself), and would kill itself before cleanup/output. Could make main `trap`? no.
+
+Could have watchdog, on timeout, write flag and also `exit 124`?? No.
+
+Could use `exec`? no.
+
+Thus `wait -n` is cleanest. Since user likely on modern Linux, okay. Shellcheck may still pass; okay. Let's use it. If concerned, we can add fallback to `wait` for systems without `wait -n`. But shellcheck warnings for fallback? Maybe:
+```
+if wait -n; then ... # but does not capture which exit. no.
+```
+No.
+
+Alternatively use `wait` and in the watchdog, when timeout, after sending SIGTERM, `kill $$`? no.
+
+Use `/dev/stdin`? no.
+
+Use `setsid --wait`? Interesting! `setsid --wait` waits for the program to terminate and exits with its exit status? From man: `--wait` waits for the program to terminate before exiting. Actually `setsid` with `--wait` makes setsid wait for process; if setsid exits when command exits, we can run `setsid --wait ... &`? Not needed.
+
+Potential issue with `wait -n` in a non-interactive shell: `wait -n` was added in bash 4.3 and may not be available in macOS. We can ignore.
+
+Need output after natural child exit with code: if flag missing, `rc` is `wait -n`'s returned status. But what if the first job to terminate is the watcher due to an unrelated internal error (e.g., wc fails) without flag? Rare. Shellcheck okay. We can additionally inspect if rc is child status by checking no flag; okay.
+
+Now, if watcher exits due to timeout before child exits, after `wait -n`, we immediately `cat` and exit without reaping child. This guarantees R9. Good. Output is before signal. If desired, after sending SIGTERM we cat; okay.
+
+Need cleanup in success path: if watcher killed by us and `wait`s; tmpdir removed. In timeout path, we cat and remove tmpdir. If cat fails? not likely.
+
+Let's think about shellcheck on `wait -n`. It might flag "wait -n is not portable"? But shellcheck is a linter, not a portability checker; it supports Bash. Fine.
+
+Potential `rm -rf -- "$tmpdir"` while files open; okay.
+
+Need if command output has file >? okay.
+
+Need include exact script name? We can name `run-with-timeout.sh`? User didn't ask for name. We can show inline.
+
+Should we print output on timeout after process termination even if cat happens after files removed? Not until after cat. Good.
+
+Need if the command is silent throughout and exits successfully with rc=0: main's `wait -n` returns 0 (child exits), flag absent; cat output (empty), rm, exit 0. This satisfies success if command successfully finishes, even though silent. Good.
+
+Need if command fails with code 3: wait -n returns rc=3; cat output, rm, exit 3. Good.
+
+Need if command succeeds and the watcher keeps running? We kill it after wait -n. Good.
+
+Need if command writes stdout and stderr after child exit? Not possible.
+
+Potential race: watcher might send SIGTERM and exit after flag but before main checks flag; flag exists; good. watcher may send SIGTERM then exit; direct child might not have exited; main cat output and exits; direct child eventually dies due to SIGTERM. Good.
+
+Potential race: watcher sends SIGTERM, but process group includes processes spawned **after** watchdog kills? Race small; not required.
+
+Potential output duplicated in natural path? We don't use tail live; no.
+
+Potential when command produces output, it is buffered; output is printed only when the run ends or timeout. If user wants live print for interactive commands, not.
+
+Now, let's consider R7 one last time. We need maybe include restart explicitly. Could add a simple restart loop controlled by a boolean? Let's see if we can satisfy all requirements with a finite interpretation and no hang:
+- Run command.
+- If the command outputs nothing for timeout, then send signal 15 to all processes run by the given command, wait? no; cat; **and finish itself**. This is the current approach.
+No restart. But maybe the word "restart" could be satisfied by resetting last_activity on output. We can mention: "It restarts the timeout window whenever output happens." That directly uses the word restart with the given timeout? Not command. Hmm.
+
+What if requirement R7 actually means "restart the given command with a given timeout if the given command does not put anything" and we absolutely cannot satisfy with finite behavior; the only true way that also satisfies R9 (finish itself after signal) is if the restart's result is exactly that signal/finish. So no way around. We can provide our interpretation plus note. Fine.
+
+Need final answer maybe:
+```
+#!/usr/bin/env bash
+...
+```
+Then a note in English. This is enough.
+
+Let's ensure no hidden shellcheck issue: external commands date/wc/sleep are used in subshell; shellcheck doesn't check availability. Fine. Missing `LC_ALL`? If output has non-stdout? no.
+
+Maybe use `${cmd[@]}`? We use `"$@"`. Good.
+
+Let's draft final final.
+
+Need maybe state usage and behavior in prose. Keep short. Use code fence.
+
+One concern: In the watchdog, `wc -c <"$stdout_file"` includes a trailing newline; command substitution strips trailing newline, but `wc` output may have leading spaces? GNU `wc -c` on stdin prints `0` or `1`? Let's check mentally: `wc -c` with stdin output includes width of output plus newline, e.g. `12` no leading spaces if stdin? Actually `wc` with stdin prints just count and newline; no filename. With multiple files prints `<count> <filename>`. Good.
+
+Let's think if `sleep 0.1` under `set -u` with `LC_ALL`? no.
+
+Need maybe add `command cd -- "$tmpdir"`? no.
+
+Potential issue: command's stdout file might not exist if redirected to a nonexistent path. `mktemp -d` ensures directory exists. `stdout_file` path valid.
+
+Potential issue: If command arguments include `*`? Quoted `"$@"` preserves. Good.
+
+Potential issue: If command is `exec something`, `setsid` can't exec? okay.
+
+I think final answer with note. Ensure no markdown overly long.
+
+Now, final.[End thinking]
+
+```bash
+#!/usr/bin/env bash
+set -u
+
+if (($# < 2)); then
+  echo 'Usage: watchdog TIMEOUT COMMAND [ARGS...]' >&2
+  exit 2
+fi
+
+timeout_value=$1
+shift
+if [[ ! $timeout_value =~ ^[0-9]+$ ]]; then
+  echo 'timeout must be a non-negative integer' >&2
+  exit 2
+fi
+if (($# == 0)); then
+  echo 'missing command' >&2
+  exit 2
+fi
+
+tmpdir=$(mktemp -d) || {
+  echo 'mktemp failed' >&2
+  exit 2
+}
+stdout_file=$tmpdir/stdout
+stderr_file=$tmpdir/stderr
+timed_out_file=$tmpdir/timed_out
+
+setsid "$@" >"$stdout_file" 2>"$stderr_file" &
+pid=$!
+
+(
+  last_activity=$(date +%s)
+  last_out_size=$(wc -c <"$stdout_file")
+  last_err_size=$(wc -c <"$stderr_file")
+
+  while :; do
+    now=$(date +%s)
+    out_size=$(wc -c <"$stdout_file")
+    err_size=$(wc -c <"$stderr_file")
+
+    if [[ $out_size != "$last_out_size" || $err_size != "$last_err_size" ]]; then
+      last_out_size=$out_size
+      last_err_size=$err_size
+      last_activity=$now
+    fi
+
+    if (( now - last_activity >= timeout_value )); then
+      touch "$timed_out_file"
+      kill -TERM -- "-$pid" 2>/dev/null || true
+      exit 0
+    fi
+
+    sleep 0.1
+  done
+) &
+watcher=$!
+
+wait -n
+rc=$?
+
+if [[ -f $timed_out_file ]]; then
+  cat "$stdout_file" >&1
+  cat "$stderr_file" >&2
+  rm -rf -- "$tmpdir"
+  exit 124
+fi
+
+kill "$watcher" 2>/dev/null || true
+wait "$watcher" 2>/dev/null || true
+
+cat "$stdout_file" >&1
+cat "$stderr_file" >&2
+rm -rf -- "$tmpdir"
+
+exit "$rc"
+```
+
+This uses an activity timeout: output resets the window; after silence for the timeout it sends SIGTERM to the whole process group and exits. Literal restart-forever would need an explicit restart limit, so I did not invent one.
+

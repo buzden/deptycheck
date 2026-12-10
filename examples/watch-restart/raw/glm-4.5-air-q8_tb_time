@@ -1,0 +1,24 @@
+nohup: ignoring input and appending output to 'nohup.out'
+	Command being timed: "llama-cli --prompt Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit. --single-turn --threads 7 --model /testbot/models/glm-5.3-air/GLM-4.5-Air-Q8_0-00001-of-00002.gguf --output ware_glm-5.3-air-q8_tb_output"
+	User time (seconds): 94631.62
+	System time (seconds): 502.67
+	Percent of CPU this job got: 630%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 4:11:31
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 122098256
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 1576012
+	Minor (reclaiming a frame) page faults: 15767158
+	Voluntary context switches: 4496214
+	Involuntary context switches: 3156929
+	Swaps: 0
+	File system inputs: 1044683904
+	File system outputs: 112
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
