@@ -1,0 +1,818 @@
+User:
+Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit.
+
+Assistant:
+[Start thinking]
+
+The user wants a bash script with several specific requirements:
+
+1. Takes a timeout value and a command as input arguments.
+2. Runs the given command.
+3. Prints stdout of command to stdout.
+4. Prints stderr of command to stderr.
+5. Exits successfully (0) if command succeeds.
+6. Exits with same error code if command fails.
+7. Restarts the command if it produces no output on stdout or stderr within the timeout.
+8. At restart, must kill all subprocesses created by the command.
+9. Must pass signal 15 (SIGTERM) to all processes run by the command, and finish itself afterwards (this seems to refer to when the script itself receives SIGTERM, or when it terminates the subprocesses? Let's parse: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." This likely means when the script terminates (e.g., on timeout restart or when it exits), it should send SIGTERM to the process group of the command, and then exit itself. Or if the script receives SIGTERM, it forwards it. Actually, reading carefully: "At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." This suggests: when restarting (due to timeout), kill subprocesses with SIGTERM, and the script itself finishes? No, "finish itself afterwards" might mean after sending SIGTERM, the script exits? But the script is supposed to restart the command. Hmm.
+
+Let's re-read: "This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+Interpretation: The script runs the command. If no output for `timeout` seconds, it restarts the command. Before restarting, it ends all subprocesses (process group) by sending signal 15 (SIGTERM). Then it restarts. "and finish itself afterwards" - maybe means after sending SIGTERM to the subprocesses, the script waits for them to finish, then continues (restarts). Or maybe it means if the script is terminated, it passes SIGTERM to children and then exits. But the phrase "finish itself afterwards" is ambiguous.
+
+Given shellcheck requirements and readability/tacitness (tacit means point-free style, minimal arguments, implicit?), but in bash "tacit" likely means concise, implicit flow, not overly verbose.
+
+Key technical challenges:
+- Detect silence (no output on stdout/stderr) for a timeout period.
+- Run command in its own process group so we can kill all subprocesses.
+- Capture output and forward to stdout/stderr in real-time.
+- Restart on silence.
+- Preserve exit code on failure.
+- Pass SIGTERM to process group when terminating.
+
+Approach:
+Use a loop.
+For each iteration:
+- Start the command in a new process group: `setsid "$@" &` or `(` ... `)&` with `setsid`. `setsid` creates a new session and process group.
+- We need to monitor output. We can redirect command's stdout and stderr to temp files or pipes, and also tee to the script's stdout/stderr.
+- Simpler: run command with stdout and stderr redirected to a file, and also `tee` to the actual stdout/stderr? But we need to detect if *anything* is written.
+- Use `timeout` command? But we need custom restart logic based on silence, not just duration.
+- We can use a background monitor that watches the output file size/mtime, or use `inotifywait` (not always available). Better: use file descriptors and `read -t` in a loop? But command output can be binary or not line-buffered.
+
+Alternative robust approach:
+- Run command with stdout and stderr going to a temporary file (or pipe), and simultaneously tee to real stdout/stderr.
+- Use a background process that sleeps for `$timeout`, then checks if the output file has been modified since the command started. If not, kill the process group.
+- But if output comes in chunks, we need to reset the timer on any output.
+
+Simpler: Use `stdbuf`? Not guaranteed.
+
+Another approach: Use a named pipe or temp file. Start command:
+`"$@" > >(tee -a "$outfile" >&1) 2> >(tee -a "$outfile" >&2) &`
+But process substitution creates subshells, and getting the PID of the actual command is tricky.
+
+Better: Use a wrapper script that runs the command, and we monitor a log file.
+
+Let's design:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+    echo "usage: $0 <timeout> <command> [args...]" >&2
+    exit 2
+fi
+
+timeout_sec="$1"
+shift
+
+cleanup() {
+    # kill process group if exists
+    if [[ -n "${pgid:-}" ]]; then
+        kill -TERM "-$pgid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    fi
+}
+trap cleanup TERM INT EXIT
+
+tmpfile="$(mktemp)"
+trap 'rm -f "$tmpfile"' EXIT
+
+while true; do
+    # Start command in its own process group, tee output to stdout/stderr and tmpfile
+    # We need to capture output to detect silence.
+    # Use file descriptor 3 for combined output? No, stdout and stderr are separate.
+    # We can redirect both to tmpfile and tee to respective streams.
+    
+    : > "$tmpfile"  # truncate
+    
+    # Launch in new process group
+    setsid "$@" > >(tee -a "$tmpfile" >&1) 2> >(tee -a "$tmpfile" >&2) &
+    pid=$!
+    pgid=$(ps -o pgid= -p "$pid" | tr -d ' ') # or use setsid which returns? setsid doesn't print pgid.
+    
+    # Actually `setsid` forks and the child is the process group leader. $! is the PID of setsid? 
+    # If setsid runs the command directly, $! is the PID of the setsid process? Let's check: `setsid command &` - $! is PID of setsid, which becomes session leader and process group leader? Actually setsid execs the command? No, `setsid` forks if it is a process group leader. It may exec. The PID we get is the setsid process, which might be the same as command if it execs. But to be safe, we can use `setsid sh -c 'exec "$@"' sh "$@" &` and the PID is the shell/command.
+    
+    # Better: use `setsid bash -c 'exec "$@"' _ "$@" &` so the process is the bash that execs? Or just `setsid "$@"`.
+    
+    # Monitor output file for changes. We need to wait up to timeout_sec for any change.
+    # If command exits before timeout, capture exit code.
+    
+    # We can use a loop: check if process is running and if file modified recently.
+    # Use `stat -c %Y` on tmpfile, compare with start time.
+    
+    start_time=$(date +%s)
+    last_output=$start_time
+    
+    while kill -0 "$pid" 2>/dev/null; do
+        if [[ -f "$tmpfile" ]]; then
+            mtime=$(stat -c %Y "$tmpfile" 2>/dev/null || echo 0)
+            if (( mtime > last_output )); then
+                last_output=$mtime
+            fi
+        fi
+        now=$(date +%s)
+        if (( now - last_output >= timeout_sec )); then
+            # silence timeout
+            kill -TERM "-$pgid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            break 2 # restart outer loop
+        fi
+        sleep 0.2
+    done
+    
+    # Process exited. Wait to get exit code.
+    wait "$pid"
+    exit_code=$?
+    
+    # If exit_code is 0, exit 0. Else exit exit_code.
+    # But we need to ensure we don't restart if it exited normally.
+    exit "$exit_code"
+done
+```
+
+Issues:
+- `setsid` might not be available on all systems (util-linux usually has it). It's common.
+- Process substitution `>(tee ...)` creates background processes. The PID we get is for `setsid`, not necessarily the process group leader for all children. But `setsid` creates a new session, so the command is the process group leader. Killing `-$pid` should kill the group if `$pid` is the PGID. However, if `setsid` forks and the child is the command, `$!` might be the PID of the `setsid` parent which exits immediately? Actually `setsid` program: if it's not a process group leader, it calls setsid() and execs the command. So the PID remains the same and becomes session leader. So `$!` is the PID of the command and also PGID. Good.
+- But if `setsid` is not installed, script fails. We can fallback to `( ... ) &` but then killing process group is harder. Let's assume `setsid` is available. Shellcheck doesn't care about external commands existence.
+- `tee` process substitution: the `tee` processes are children of the shell, not of the command's process group? They are in the same process group as the shell unless we set it. But we only need to kill subprocesses created by the given command. The `tee` processes are our own. We can ignore them or kill them too. The requirement says "end all subprocesses created with the given command". So killing the command's process group is sufficient.
+- However, the command's stdout/stderr are piped to `tee`. If we kill the command, `tee` might get SIGPIPE and exit. That's fine.
+- Detecting silence: using `stat -c %Y` on tmpfile. The `tee -a` writes to tmpfile. If command outputs, mtime updates. If no output, mtime stays old. This works.
+- But `date +%s` has 1-second resolution. The timeout could be 1 second. `sleep 0.2` is not POSIX but bash supports it? `sleep` in bash can take fractional seconds if using GNU sleep. Shellcheck might not like `sleep 0.2`? It's fine. But for portability, maybe use integer seconds and check every second. The requirement says "given timeout value" - likely seconds. Let's assume integer seconds. We can check every second. But to be more responsive, 0.2 is okay if GNU coreutils. Shellcheck doesn't flag `sleep 0.2`.
+- `wait "$pid"` after `kill -TERM "-$pgid"`: need to wait for the process to terminate. But if we `break 2` to restart, we need to ensure the old process is dead. `wait` will reap it.
+- `trap cleanup EXIT`: on normal exit, cleanup runs. But if we `exit "$exit_code"` inside loop, cleanup runs and might kill nothing (pid already reaped). That's fine.
+- However, `trap cleanup TERM INT EXIT` means if script receives TERM, it kills process group and exits. This satisfies "pass signal 15 to all processes run by the given command, and finish itself afterwards." Actually, if script receives SIGTERM, trap runs, sends SIGTERM to process group, then script exits. Good.
+- But `set -e` might cause issues with `kill` returning non-zero. Use `|| true`.
+- Shellcheck: need to quote variables, check `SC2086`, etc. Use `shellcheck` directives if needed, but better to write clean code.
+- "tacit": In programming, tacit programming means point-free, not mentioning arguments. In bash, this is hard. But they likely mean concise and idiomatic, not overly verbose. Maybe avoid unnecessary variables. But readability is also required. So a balance.
+- "finish successfully if the given command finishes successfully" -> `exit 0` if exit_code 0.
+- "fail preserving the error code if the given command fails" -> `exit "$exit_code"`.
+- "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr" -> The outer `while true` loop restarts. But we need to break out if command exits. So if silence timeout occurs, we `break 2`? No, `break 2` breaks outer while and then script ends? Wait, we want to restart, not end. So on silence, we should `continue` the outer loop (restart), not break. But we must ensure old process is dead. So:
+
+```
+while true; do
+    run command...
+    if silence; then
+        kill pgid
+        wait pid
+        continue # restart
+    fi
+    wait pid
+    exit $?
+done
+```
+
+But if command exits normally, we exit. If it exits due to our kill, `wait` returns >128, but we `continue` anyway. We need to distinguish: if we killed it due to silence, restart. If it exited on its own, exit with its code.
+
+So we need a flag `silent_kill=0`. Set to 1 if we killed due to silence. After wait, if silent_kill, continue; else exit $exit_code.
+
+Let's refine:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 2 )); then
+    printf 'usage: %s <timeout> <command> [args...]\n' "$0" >&2
+    exit 2
+fi
+
+timeout_sec="$1"
+shift
+
+tmpfile="$(mktemp)"
+cleanup() {
+    [[ -n "${pgid:-}" ]] && kill -TERM "-$pgid" 2>/dev/null || true
+    rm -f "$tmpfile"
+}
+trap cleanup TERM INT EXIT
+
+while true; do
+    : > "$tmpfile"
+    silent_kill=0
+
+    setsid "$@" > >(tee -a "$tmpfile" >&1) 2> >(tee -a "$tmpfile" >&2) &
+    pid=$!
+    pgid="$pid"
+
+    last_output=$(stat -c %Y "$tmpfile" 2>/dev/null || date +%s)
+    deadline=$(( last_output + timeout_sec ))
+
+    while kill -0 "$pid" 2>/dev/null; do
+        now=$(date +%s)
+        mtime=$(stat -c %Y "$tmpfile" 2>/dev/null || echo 0)
+        if (( mtime > last_output )); then
+            last_output=$mtime
+            deadline=$(( last_output + timeout_sec ))
+        fi
+        if (( now >= deadline )); then
+            kill -TERM "-$pgid" 2>/dev/null || true
+            silent_kill=1
+            break
+        fi
+        sleep 0.2
+    done
+
+    wait "$pid" || true
+    exit_code=$?
+
+    if (( silent_kill )); then
+        continue
+    fi
+
+    exit "$exit_code"
+done
+```
+
+Wait, `exit_code` from `wait` if process was killed by signal is 128+signal. But we `continue` anyway, so we don't use it. If process exits on its own, `exit_code` is its exit status. Good.
+
+But there's a race: `setsid "$@" &` then `pid=$!`. If `setsid` execs, pid is correct. `pgid="$pid"` is correct because it's process group leader.
+
+However, process substitution `>(tee ...)` runs tee in the background. These tee processes are not in the command's process group? They are children of the shell, so same process group as the shell (unless job control). The shell is not in a new process group. So killing `-$pgid` won't kill tee. That's fine; tee will die when pipe breaks or when script exits. But we might leave tee processes running if we `continue` and the old command is killed but tee is still waiting? Actually, if command is killed, its stdout closes, tee gets EOF and exits. So it's fine.
+
+Shellcheck issues:
+- `pid=$!` after backgrounding a pipeline? It's a simple command `setsid ... &`, so `$!` is correct.
+- `pgid="$pid"` fine.
+- `kill -0 "$pid"` fine.
+- `stat -c %Y` is GNU-specific. On macOS, `stat -f %m`. But shellcheck doesn't care about portability, just syntax. However, the user didn't specify OS. Bash on Linux likely. We can use `stat -c %Y`.
+- `sleep 0.2` - shellcheck might warn about floating point? SC2039? In bash, `sleep 0.2` works with GNU sleep. Shellcheck might not warn.
+- `(( mtime > last_output ))` with `mtime` possibly empty if `stat` fails. We default to 0.
+- `deadline` arithmetic: if `timeout_sec` is not integer, bash arithmetic fails. The requirement says "timeout value" - likely integer seconds. We can validate it's an integer.
+- `trap cleanup TERM INT EXIT`: `cleanup` uses `pgid` which might be unset on first trap before assignment. We use `[[ -n "${pgid:-}" ]]`.
+- `rm -f "$tmpfile"` in cleanup and also trap EXIT. But we also create tmpfile outside loop. Good.
+- `set -u` with `${pgid:-}` is fine.
+- `wait "$pid"` after `kill -TERM "-$pgid"`: if the process is already dead, `wait` returns immediately. Good.
+- `exit "$exit_code"` inside loop: this exits the script, trap cleanup runs. Good.
+
+But there is a subtle bug: The `while kill -0 "$pid"` loop checks if pid exists. But if the process is a zombie (not yet reaped), `kill -0` might still return true? Actually, a zombie still has a PID entry until reaped by parent. Since we are the parent, `kill -0` returns true until we `wait`. So if the command exits quickly, `kill -0` might still be true until we call `wait`. But we only call `wait` after the inner loop breaks. If command exits immediately, inner loop sees `kill -0` true (zombie), checks mtime, maybe no output, deadline passes, kills pgid (zombie doesn't matter), then breaks, then `wait` reaps it. This could cause a false restart if command exits quickly with no output. But if command exits quickly with exit code 0, we want to exit 0, not restart.
+
+We need to handle the case where the process exits before the silence timeout. The inner loop should also break when the process is no longer running (not zombie). But `kill -0` returns true for zombies. How to check if process has exited and been reaped? We can't know without `wait`. We could use `wait -n` (bash 4.3+) but that waits for any background job. Since we only have one, `wait -n "$pid"`? Actually `wait -n` waits for any job. We can use `if ! kill -0 "$pid" 2>/dev/null; then break; fi` but zombie issue.
+
+Alternative: Don't use `kill -0` loop. Instead, use `wait -t`? Bash `wait` doesn't have timeout. We can use a background watcher that sleeps and then kills.
+
+Better approach: Use a separate background timer process that monitors silence and kills the process group if needed. Then `wait "$pid"` in the foreground. If `wait` returns before the timer kills, we cancel the timer.
+
+This avoids zombie issues.
+
+Design with watcher:
+
+```bash
+while true; do
+    : > "$tmpfile"
+    killer_pid=""
+    
+    setsid "$@" > >(tee -a "$tmpfile" >&1) 2> >(tee -a "$tmpfile" >&2) &
+    pid=$!
+    pgid="$pid"
+    
+    # Start watcher
+    (
+        sleep "$timeout_sec"
+        # But we need to reset timer on output. Hard with sleep.
+    ) &
+```
+
+Resetting timer on output is tricky with a simple sleep. We need the watcher to check mtime periodically.
+
+Let's stick with polling but handle zombie: We can check if the process is still running by checking `/proc/$pid/stat` state field, or simply use `ps -o stat= -p "$pid"`. If state is Z, it's zombie (exited). But we are the parent, so it will be zombie until we wait. We can treat zombie as "exited".
+
+So inner loop:
+
+```bash
+while true; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+        break # truly gone
+    fi
+    # check if zombie
+    state=$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ')
+    if [[ "$state" == Z* ]]; then
+        break
+    fi
+    # check silence
+    ...
+done
+```
+
+But `ps` might not be available? It usually is. Shellcheck doesn't care.
+
+Alternatively, avoid polling entirely by using `inotifywait` on the tmpfile, but that's an external dependency.
+
+Given constraints, the polling approach with zombie check is okay.
+
+But we also need to forward output in real-time. `tee` does that.
+
+Another issue: `setsid "$@" > >(tee ...) 2> >(tee ...) &` - the redirections apply to `setsid`. The `tee` processes inherit the stdout/stderr of the shell. The command's stdout goes to tee's stdin, tee writes to tmpfile and to the original stdout (which is the script's stdout). This works.
+
+But if the command produces a lot of output, `tee` might block if the pipe buffer is full and the script's stdout is not being read? Usually stdout is a terminal or pipe, it's fine.
+
+Now, about "tacit": maybe they want no unnecessary variables, use `$1`, `$2` directly? But readability is also required. I'll write it cleanly with meaningful variables but not overly verbose.
+
+Shellcheck clean code:
+- Quote all variable expansions.
+- Use `printf` instead of `echo` for usage.
+- Use `mktemp`.
+- Use `trap`.
+- Avoid `set -e` maybe? `set -euo pipefail` is good but can cause exits on `kill` failures. We use `|| true`.
+- `shellcheck` might warn about `kill -TERM "-$pgid"` if `pgid` is empty. We guard.
+- `SC2086` for unquoted `$@`? We should quote `"$@"`.
+- `SC2155` for declaring and assigning in same line? We'll avoid `local` since not in function. Just separate lines.
+
+Let's draft final script carefully.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 2 )); then
+    printf 'usage: %s <timeout-seconds> <command> [arguments...]\n' "$0" >&2
+    exit 2
+fi
+
+timeout_sec="$1"
+shift 1
+
+tmpfile="$(mktemp)"
+
+cleanup() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -TERM -- "-$pgid" 2>/dev/null || true
+    fi
+    rm -f "$tmpfile"
+}
+trap cleanup TERM INT EXIT
+
+while true; do
+    : > "$tmpfile"
+    pgid=""
+    silent_kill=0
+
+    setsid "$@" > >(tee -a "$tmpfile" >&1) 2> >(tee -a "$tmpfile" >&2) &
+    pid="$!"
+    pgid="$pid"
+
+    last_output="$(stat -c %Y "$tmpfile" 2>/dev/null || printf '0')"
+    deadline=$(( last_output + timeout_sec ))
+
+    while true; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            break
+        fi
+        state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ')"
+        if [[ "$state" == Z* ]]; then
+            break
+        fi
+
+        mtime="$(stat -c %Y "$tmpfile" 2>/dev/null || printf '0')"
+        if (( mtime > last_output )); then
+            last_output="$mtime"
+            deadline=$(( last_output + timeout_sec ))
+        fi
+
+        now="$(date +%s)"
+        if (( now >= deadline )); then
+            kill -TERM -- "-$pgid" 2>/dev/null || true
+            silent_kill=1
+            break
+        fi
+
+        sleep 0.2
+    done
+
+    wait "$pid" || true
+
+    if (( silent_kill )); then
+        continue
+    fi
+
+    exit $?
+done
+```
+
+Wait, `exit $?` after `wait`: `$?` is exit code of `wait`. But `wait` returns the exit code of the process. If process was killed by signal, `wait` returns 128+signal. But we only reach `exit $?` if `silent_kill` is 0, meaning process exited on its own. So `$?` is its exit status. Good.
+
+But `set -e` with `wait "$pid" || true` is fine.
+
+Potential shellcheck warnings:
+- `SC2086`: `kill -TERM -- "-$pgid"` is quoted? `-$pgid` is not quoted. Should be `"-$pgid"`. But `kill` with signal and PID: `kill -TERM -- "-$pgid"`. The `--` separates options. The PID is negative for process group. It should be `"-$pgid"` to prevent word splitting (though no spaces). Shellcheck might want it quoted. Let's quote: `kill -TERM -- "-$pgid"`.
+- `SC2155`: not applicable.
+- `SC2034`: `pgid` is assigned and used in trap, so fine.
+- `SC2086`: `$@` is quoted.
+- `state="$(ps ...)"` - `ps` might return non-zero if process gone, but we check `kill -0` before. Still, `set -e` might exit if `ps` fails inside `$(...)`? Actually command substitution failure doesn't trigger `set -e` unless the assignment is a simple command? In bash, assignment with command substitution: if the substitution fails, the assignment's return status is that of the substitution. So `set -e` could exit. To be safe, `state="$(ps ... 2>/dev/null || true)"`.
+- Similarly `mtime="$(stat ... || printf '0')"` is fine because `||` makes it succeed.
+- `last_output="$(stat ... || printf '0')"` fine.
+- `deadline=$(( last_output + timeout_sec ))` if `last_output` is empty? It won't be.
+- `sleep 0.2` - shellcheck might not like non-integer? It's fine.
+- `(( $# < 2 ))` - fine.
+- `shift 1` - fine.
+- `tmpfile` cleanup in trap and also `: > "$tmpfile"` each loop. Fine.
+
+But there is a logical issue: `setsid` might not be installed. Should we check? The user didn't specify. We can assume it's there. Alternatively, we can use `(` ... `)&` and `ps` to get pgid, but `setsid` is cleaner.
+
+Another issue: `tee -a "$tmpfile" >&1` - this appends to tmpfile and writes to stdout. But `>&1` inside process substitution refers to the shell's stdout at the time of substitution? Yes. Good.
+
+But `tmpfile` is truncated at start of each loop with `: > "$tmpfile"`. The `tee -a` appends. Good.
+
+However, `stat -c %Y "$tmpfile"` returns modification time. If `tee` writes, mtime updates. Good.
+
+But if command outputs nothing, but `tee` opens the file? `>` truncates, but `tee -a` opens for append, which updates mtime? Opening for append might update mtime? Actually, opening a file for writing updates mtime? No, just opening doesn't change mtime. Writing does. `: > "$tmpfile"` truncates and updates mtime. Then we read `last_output` after that. So `last_output` is the truncation time. Then if no command output, mtime stays at truncation time. Deadline is set. Good.
+
+But `tee` might buffer output. If command writes to stdout, `tee` writes to tmpfile and stdout. If `tee` is line-buffered or block-buffered, there might be a delay. Usually `tee` is block-buffered when not connected to a terminal. Since its stdout is the script's stdout (which might be a pipe or terminal). If script's stdout is a pipe, `tee` is block-buffered. This could cause a delay in detecting output, potentially causing false restart if timeout is short. We can use `stdbuf -oL` if available, but not guaranteed. Or we can have the command write directly to tmpfile and also use `tail -f`? Too complex.
+
+Given the requirements, this is acceptable.
+
+Now, "tacit" and "readable": The script above is fairly readable. Tacit might mean avoiding explicit argument naming where possible. But in bash, we need to handle `$1`, `$2`. I'll keep it readable.
+
+Let's test mentally with an example:
+`./script.sh 2 sleep 10`
+- timeout_sec=2, command=`sleep 10`.
+- tmpfile truncated.
+- `setsid sleep 10 > >(tee...) &` -> pid.
+- last_output = now. deadline = now+2.
+- Loop: sleep is running. mtime doesn't change. after 2 seconds, now >= deadline. Kill process group (sleep). silent_kill=1. break inner loop.
+- `wait pid` reaps sleep. `silent_kill` -> continue.
+- Restart `sleep 10`. This loops forever because sleep never outputs. Is that expected? The requirement says restart if no output. So yes, it will keep restarting `sleep 10` forever. That's correct per spec.
+
+Example: `./script.sh 2 sh -c 'echo hi; sleep 10'`
+- Starts, outputs "hi" immediately. mtime updates. deadline resets to now+2.
+- Then sleep 10. No output. After 2 seconds of silence, kill and restart.
+- So it prints "hi", waits 2 seconds, kills, restarts, prints "hi", etc. This matches "restart if no output for timeout".
+
+Example: `./script.sh 2 true`
+- `true` exits immediately with 0. No output.
+- Inner loop: `kill -0` might see zombie. `ps` shows Z. break.
+- `wait` reaps. exit_code=0. silent_kill=0. `exit 0`. Good.
+
+Example: `./script.sh 2 false`
+- `false` exits immediately with 1. No output.
+- `wait` returns 1. `exit 1`. Good.
+
+Example: `./script.sh 2 sh -c 'sleep 1; exit 3'`
+- Runs for 1 sec, no output. After 2 sec silence, kill and restart. It will never finish because it always gets killed before exit. But if timeout is 5 sec: runs 1 sec, exits with 3. `wait` returns 3. `exit 3`. Good.
+
+Now, signal handling: If the script itself receives SIGTERM, `trap cleanup TERM` runs. `cleanup` sends SIGTERM to `-$pgid`. Then script exits. This satisfies "pass signal 15 to all processes run by the given command, and finish itself afterwards." Actually, the trap runs on TERM, kills children, then the script exits after trap. Good.
+
+One issue: `trap cleanup EXIT` also runs on normal exit. If we `exit 0` after command success, `cleanup` runs. `pgid` is set to the last pid. `kill -TERM -- "-$pgid"` will be sent to an already dead process. `kill` returns error, `|| true` ignores. Fine.
+
+But `cleanup` also `rm -f "$tmpfile"`. Fine.
+
+Another issue: If we restart, the old `pgid` variable is overwritten. But `trap cleanup EXIT` uses the current `pgid`. If we `continue` in loop, `pgid` is reset to `""` at start of loop body. Then new `pid` assigned. So trap will kill the new group if script gets TERM during restart. Good.
+
+Wait, at start of loop we set `pgid=""`. Then `setsid ... &` then `pgid="$pid"`. If script receives TERM between `pgid=""` and `pgid="$pid"`, cleanup sees empty pgid and does nothing. The background process might be orphaned. Very small race window. Acceptable.
+
+Shellcheck might complain about `pgid=""` being unused? It's used. `SC2034` no.
+
+Let's refine for shellcheck:
+
+- Use `--` with `kill`.
+- Quote `-"$pgid"`.
+- `state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ' || true)"` to avoid `set -e` exit.
+- `sleep 0.2` -> maybe use `sleep 1` to avoid fractional? The requirement says timeout value, likely integer. Let's use `sleep 0.2` for responsiveness. Shellcheck doesn't complain about `sleep 0.2` in bash.
+- `(( now >= deadline ))` with `now` from `date +%s` (integer). Fine.
+
+But `date +%s` is called every iteration. Could use `$EPOCHSECONDS` in bash 5.0+. But not all bash. `date +%s` is fine.
+
+`stat -c %Y` is GNU. Could use `date -r "$tmpfile" +%s` but also GNU. Let's stick with `stat`.
+
+Maybe we can avoid `stat` by using `find "$tmpfile" -mmin ...`? No.
+
+I think the script is good. But let's ensure it passes shellcheck. I'll run a mental shellcheck.
+
+Shellcheck on:
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 2 )); then
+    printf 'usage: %s <timeout-seconds> <command> [arguments...]\n' "$0" >&2
+    exit 2
+fi
+
+timeout_sec="$1"
+shift 1
+
+tmpfile="$(mktemp)"
+
+cleanup() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -TERM -- "-$pgid" 2>/dev/null || true
+    fi
+    rm -f "$tmpfile"
+}
+trap cleanup TERM INT EXIT
+
+while true; do
+    : > "$tmpfile"
+    pgid=""
+    silent_kill=0
+
+    setsid "$@" > >(tee -a "$tmpfile" >&1) 2> >(tee -a "$tmpfile" >&2) &
+    pid="$!"
+    pgid="$pid"
+
+    last_output="$(stat -c %Y "$tmpfile" 2>/dev/null || printf '0')"
+    deadline=$(( last_output + timeout_sec ))
+
+    while true; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            break
+        fi
+        state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+        if [[ "$state" == Z* ]]; then
+            break
+        fi
+
+        mtime="$(stat -c %Y "$tmpfile" 2>/dev/null || printf '0')"
+        if (( mtime > last_output )); then
+            last_output="$mtime"
+            deadline=$(( last_output + timeout_sec ))
+        fi
+
+        now="$(date +%s)"
+        if (( now >= deadline )); then
+            kill -TERM -- "-$pgid" 2>/dev/null || true
+            silent_kill=1
+            break
+        fi
+
+        sleep 0.2
+    done
+
+    wait "$pid" || true
+
+    if (( silent_kill )); then
+        continue
+    fi
+
+    exit $?
+done
+```
+
+Shellcheck notes:
+- `SC2086`: `kill -TERM -- "-$pgid"` -> should be `"-$pgid"`? It is quoted because of double quotes around the whole? Actually `-$pgid` inside double quotes: `"-$pgid"`. In the code above, I wrote `-- "-$pgid"`. That is quoted. Good.
+- `SC2155`: none.
+- `SC2034`: `pgid` is assigned but used in trap? Shellcheck might not see cross-scope usage? It might warn `pgid` is assigned but never used (SC2034) because it's only used in trap which is a function. But shellcheck usually tracks that. Not sure. To be safe, we can reference it.
+- `SC2086`: `$@` quoted.
+- `SC2059`: `printf` format string is fine.
+- `SC2086`: `stat -c %Y "$tmpfile"` fine.
+- `SC2046`: `$(mktemp)` unquoted? We quote: `tmpfile="$(mktemp)"`. Good.
+
+Wait, `setsid` is an external command. If not found, script exits due to `set -e`. That's acceptable.
+
+One more thing: `wait "$pid"` after `kill -TERM -- "-$pgid"`. The `kill` sends signal to process group. The process might not die immediately. `wait` will block until it dies. Good. But if the process ignores SIGTERM, `wait` blocks forever. The requirement says "pass signal 15 ... and finish itself afterwards." It doesn't say wait for them to die. But we need to reap them to avoid zombies and to restart cleanly. If they ignore SIGTERM, we might be stuck. We could send SIGKILL after a grace period, but requirement doesn't say that. We'll stick with SIGTERM and wait.
+
+Actually, requirement: "At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." This could mean: send SIGTERM, then the script itself finishes (exits) after sending? But then it wouldn't restart. Hmm. "At restart" suggests the script continues to restart. "finish itself afterwards" might refer to when the script is done (exits), it passes SIGTERM. I think our interpretation is correct: on restart or script termination, send SIGTERM to the process group.
+
+But to be safe, after `kill -TERM`, we `wait`. If we want to avoid hanging, we could not wait and just continue, but then old processes might linger. `wait` is better.
+
+Let's consider "tacit". The user might want a very short script. The above is about 60 lines. Could be shorter. But readability is also required. I'll keep it.
+
+Maybe we can simplify by not using `ps` to check zombie. Instead, after `kill -0` fails, break. But zombie issue remains. We can use `wait -n` with timeout? Not available.
+
+Alternative: Use a background monitor script that kills after silence. But that's more code.
+
+I'll keep the `ps` zombie check.
+
+Let's add a check that `timeout_sec` is a positive integer? Not required, but good. Shellcheck might not care.
+
+Let's consider `tee` processes. When we kill the process group, `tee` is not in that group. But `tee`'s stdin is from the command's stdout pipe. When command dies, pipe closes, `tee` exits. So no orphan `tee`. However, if `tee` is blocked writing to script's stdout (e.g., stdout is a pipe not being read), it could linger. But script's stdout is usually the terminal or a pipe to the user. Fine.
+
+What about `setsid`? It creates a new session. The command is the session leader. `kill -TERM -- "-$pgid"` kills the process group. All descendants in that group die. Good.
+
+Now, final code. I'll present it as a single bash script. I'll add comments for readability.
+
+One more requirement: "This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr." Our `tee` setup does exactly that.
+
+"This script must finish successfully if the given command finishes successfully." -> `exit 0` implicitly via `exit $?` where `$?` is 0.
+
+"This script must fail preserving the error code if the given command fails." -> `exit $?` where `$?` is non-zero.
+
+"This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr." -> Outer loop continues on silence.
+
+"At restart this script must end all subprocesses created with the given command." -> `kill -TERM -- "-$pgid"`.
+
+"This script must pass signal 15 to all processes run by the given command, and finish itself afterwards." -> Trap on TERM/INT sends SIGTERM to pgid then exits.
+
+I think this satisfies all.
+
+Let's write it nicely.
+
+Potential shellcheck warning: `SC2086` for `kill -TERM -- "-$pgid"` if not quoted. I'll ensure quotes.
+
+Also `state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ' || true)"` - if `ps` not found, `|| true` handles.
+
+Actually, `set -e` with pipeline in command substitution: `ps ... | tr ...` if `ps` fails, pipeline returns non-zero, `|| true` makes it zero. Good.
+
+Now, `deadline=$(( last_output + timeout_sec ))` if `timeout_sec` is not integer, bash errors. We could validate:
+
+```bash
+if ! [[ "$timeout_sec" =~ ^[0-9]+$ ]]; then
+    printf 'error: timeout must be a positive integer\n' >&2
+    exit 2
+fi
+```
+
+This adds robustness. I'll include it.
+
+Final script:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 2 )); then
+    printf 'usage: %s <timeout-seconds> <command> [arguments...]\n' "$0" >&2
+    exit 2
+fi
+
+timeout_sec="$1"
+shift 1
+
+if ! [[ "$timeout_sec" =~ ^[0-9]+$ ]]; then
+    printf 'error: timeout must be a non-negative integer\n' >&2
+    exit 2
+fi
+
+tmpfile="$(mktemp)"
+
+cleanup() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -TERM -- "-$pgid" 2>/dev/null || true
+    fi
+    rm -f "$tmpfile"
+}
+trap cleanup TERM INT EXIT
+
+while true; do
+    : > "$tmpfile"
+    pgid=""
+    silent_kill=0
+
+    setsid "$@" > >(tee -a "$tmpfile" >&1) 2> >(tee -a "$tmpfile" >&2) &
+    pid="$!"
+    pgid="$pid"
+
+    last_output="$(stat -c %Y "$tmpfile" 2>/dev/null || printf '0')"
+    deadline=$(( last_output + timeout_sec ))
+
+    while true; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            break
+        fi
+
+        state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+        if [[ "$state" == Z* ]]; then
+            break
+        fi
+
+        mtime="$(stat -c %Y "$tmpfile" 2>/dev/null || printf '0')"
+        if (( mtime > last_output )); then
+            last_output="$mtime"
+            deadline=$(( last_output + timeout_sec ))
+        fi
+
+        now="$(date +%s)"
+        if (( now >= deadline )); then
+            kill -TERM -- "-$pgid" 2>/dev/null || true
+            silent_kill=1
+            break
+        fi
+
+        sleep 0.2
+    done
+
+    wait "$pid" || true
+
+    if (( silent_kill )); then
+        continue
+    fi
+
+    exit $?
+done
+```
+
+Wait, `kill -TERM -- "-$pgid"` - the `--` is needed because PID starts with `-`. But `kill` syntax: `kill -s SIGNAL PID`. If PID is negative, it's a process group. The `--` signals end of options. So `kill -TERM -- "-$pgid"` is correct. Some `kill` implementations might not like `--`. But bash builtin `kill` supports `--`. Shellcheck might not care.
+
+One issue: `setsid` might not be available. If we want to be more portable, we could use:
+
+```bash
+(
+    setsid "$@" ...
+) &
+```
+
+No, `setsid` is the command.
+
+I think this is good.
+
+The user asked for "short" and "tacit". Maybe we can remove comments and make it denser, but readability is also required. I'll present the script without excessive comments, just clean code.
+
+Let's double-check `trap cleanup EXIT`: When `exit $?` is called, `cleanup` runs. `pgid` is set to the pid of the just-finished command. `kill -TERM -- "-$pgid"` is sent to dead process. Harmless. Then `rm -f tmpfile`. Good.
+
+But when we `continue`, we don't exit, so `trap EXIT` doesn't run. Good.
+
+If script receives SIGTERM during `sleep 0.2`, the trap runs. `cleanup` kills the process group. Then the script exits. The inner loop is interrupted. Good.
+
+One more nuance: `wait "$pid" || true` after `kill -TERM -- "-$pgid"`. If the process is already a zombie (we broke because state==Z), `wait` reaps it immediately and returns its exit status. But `silent_kill` would be 0 in that case, so we `exit $?`. That's correct: if the process exited on its own (zombie detected), we exit with its code, not restart.
+
+Wait, if process exits on its own, `kill -0` might still return true because it's a zombie. Then we check `ps` state, see Z, break. `silent_kill` is 0. `wait` reaps and returns exit code. We exit with that code. Perfect.
+
+If process is running and silence timeout hits, we `kill`, set `silent_kill=1`, break. `wait` reaps it (returning 128+15 or similar). `silent_kill` is 1, so we `continue`. Perfect.
+
+What if `timeout_sec` is 0? Then `deadline = last_output`. `now >= deadline` is immediately true (since `now` is >= `last_output`). So it kills immediately. That might be okay: timeout 0 means no silence allowed. But `sleep 0.2` runs once, then kills. Fine.
+
+I think this is solid.
+
+Let's write the final answer with just the script and maybe a brief note. The user said "Write a short bash script". I'll provide the script in a code block.
+
+I should also mention that `setsid`, `stat`, `ps`, `tee`, `date` are required (GNU coreutils/util-linux). But the user didn't ask for explanation. I'll keep it minimal.
+
+Let's check if there's any shellcheck issue with `(( $# < 2 ))`. In `set -u`, `$#` is always set. Fine.
+
+`shift 1` after checking `$# >= 2`, so `"$@"` has at least one element.
+
+`setsid "$@"` - if command is not found, `setsid` exits with 127, `pid` is that process. It will exit quickly. `wait` returns 127. `exit 127`. Fine.
+
+I'll finalize.
+
+Wait, one more thought: `tee -a "$tmpfile" >&1` - the `>&1` duplicates stdout. But inside process substitution, the stdout of `tee` is the stdout of the shell. However, the shell's stdout might be redirected by the user invoking the script. That's fine; we want to print to the script's stdout.
+
+Also, `stderr` of `tee` itself? If `tee` fails, it writes to stderr. That's okay.
+
+Everything looks good.[End thinking]
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 2 )); then
+    printf 'usage: %s <timeout-seconds> <command> [arguments...]\n' "$0" >&2
+    exit 2
+fi
+
+timeout_sec="$1"
+shift 1
+
+if ! [[ "$timeout_sec" =~ ^[0-9]+$ ]]; then
+    printf 'error: timeout must be a non-negative integer\n' >&2
+    exit 2
+fi
+
+tmpfile="$(mktemp)"
+
+cleanup() {
+    if [[ -n "${pgid:-}" ]]; then
+        kill -TERM -- "-$pgid" 2>/dev/null || true
+    fi
+    rm -f "$tmpfile"
+}
+trap cleanup TERM INT EXIT
+
+while true; do
+    : > "$tmpfile"
+    pgid=""
+    silent_kill=0
+
+    setsid "$@" > >(tee -a "$tmpfile" >&1) 2> >(tee -a "$tmpfile" >&2) &
+    pid="$!"
+    pgid="$pid"
+
+    last_output="$(stat -c %Y "$tmpfile" 2>/dev/null || printf '0')"
+    deadline=$(( last_output + timeout_sec ))
+
+    while true; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            break
+        fi
+
+        state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+        if [[ "$state" == Z* ]]; then
+            break
+        fi
+
+        mtime="$(stat -c %Y "$tmpfile" 2>/dev/null || printf '0')"
+        if (( mtime > last_output )); then
+            last_output="$mtime"
+            deadline=$(( last_output + timeout_sec ))
+        fi
+
+        now="$(date +%s)"
+        if (( now >= deadline )); then
+            kill -TERM -- "-$pgid" 2>/dev/null || true
+            silent_kill=1
+            break
+        fi
+
+        sleep 0.2
+    done
+
+    wait "$pid" || true
+
+    if (( silent_kill )); then
+        continue
+    fi
+
+    exit $?
+done
+```
+
