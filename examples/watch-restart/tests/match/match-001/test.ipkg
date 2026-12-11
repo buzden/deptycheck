@@ -1,5 +1,6 @@
 package test
 
-depends = watch-restart
+depends = tests-common
+        , watch-restart
 
 modules = Test

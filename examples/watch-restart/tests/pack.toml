@@ -1,0 +1,4 @@
+[custom.all.tests-common]
+type = "local"
+path = "common"
+ipkg = "tests-common.ipkg"
