@@ -253,7 +253,7 @@ applySyn lhs rhs = lhs `app` rhs
 public export
 unDPair : TTImp -> (List Arg, TTImp)
 unDPair (IApp _ (IApp _ (IVar _ `{Builtin.DPair.DPair}) typ) (ILam _ cnt piInfo mbname _ lamTy)) =
-    mapFst (MkArg cnt piInfo mbname typ ::) $ unDPair lamTy
+    mapFst (MkArg (fromMaybe MW cnt) piInfo mbname typ ::) $ unDPair lamTy
 unDPair expr = ([], expr)
 
 public export
