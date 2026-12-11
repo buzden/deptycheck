@@ -38,7 +38,12 @@ space_redirects = true
 [{Makefile,*.mk}]
 indent_style = tab
 
-[{expected,*.ascii,*_output,*_time}]
+[{expected,*.ascii}]
+indent_style = unset
+trim_trailing_whitespace = false
+max_line_length = off
+
+[**/raw/**]
 indent_style = unset
 trim_trailing_whitespace = false
 max_line_length = off
