@@ -250,7 +250,7 @@ buildUpDPair (xs :< (Element fv isNamed)) t =
   buildUpDPair xs
     `(Builtin.DPair.DPair
       ~(fv.type)
-      ~(ILam EmptyFC MW ExplicitArg (Just $ argName fv) fv.type t))
+      ~(ILam EmptyFC (Just MW) ExplicitArg (Just $ argName fv) fv.type t))
 
 ||| Build up dependent pair value for typechecking
 buildUpTarget : SnocVect l (String, ArgDPair) -> TTImp -> TTImp
