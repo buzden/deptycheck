@@ -1,0 +1,5 @@
+package tests-common
+
+builddir = ".build"
+
+modules = System.Run2
