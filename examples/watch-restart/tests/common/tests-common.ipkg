@@ -2,4 +2,7 @@ package tests-common
 
 builddir = ".build"
 
+depends = watch-restart
+
 modules = System.Run2
+        , Test.Common
