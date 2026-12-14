@@ -18,20 +18,6 @@ import public Language.Reflection.Unify
 
 %default total
 
-||| Determine if the argument should be specialised or passed through
-(.isPassthrough) : Elaboration m => GenArg -> m Bool
-(.isPassthrough) (MkGenArg a Nothing) = pure True
-(.isPassthrough) (MkGenArg a $ Just g) = do
-  let True = snd (unPi a.type) == `(Type)
-    | _ => pure True
-  case g of
-    IVar _ n => do
-      nInfo <- getInfo n
-      case nInfo of
-        [] => pure True
-        _ => pure False
-    _ => pure False
-
 ||| Assemble a list of arguments and their given values from `callGen` inputs
 |||
 ||| The indices inside both given lists must be in ascending order
@@ -133,16 +119,12 @@ specialiseIfNeeded sig fuel givenParamValues = do
   -- Assemble the `GenArg`s from `GenSignature` and given values
   let givenIdxVals = Prelude.toList sig.givenParams `zipV` givenParamValues
   let genArgs = mkArgs sig (withIndex sig.targetType.args) givenIdxVals
-  -- Check if at least one `GenArg` can be specialised upon (i.e. is a type argument and has a non-passthrough given value)
-  -- We need to terminate when all givens are passthrough, because otherwise we'll be stuck endlessly performing
-  -- identity specialisations of the same type
-  False <- all id <$> traverse (.isPassthrough) genArgs
-    | True =>
+  -- Generate specialisation rhs, arguments, and given values
+  Just (lambdaRet, fvArgs, givenSubst) <- argsToSpecTask specDecideArg sig.targetType.name genArgs
+    | _ =>
       logValue DetailedDebug "deptycheck.derive.specialisation" [sig]
         "Not found any type arguments that can be specialised upon, specialisation impossible."
         Nothing
-  -- Generate specialisation rhs, arguments, and given values
-  (lambdaRet, fvArgs, givenSubst) <- argsToSpecTask specDecideArg sig.targetType.name genArgs
   let preNorm = foldr lam lambdaRet fvArgs
   logPoint DetailedDebug "deptycheck.derive.specialisation" [sig] "Task before normalisation: \{show preNorm}"
   -- Normalise the specialisation lambda
