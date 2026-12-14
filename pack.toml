@@ -9,6 +9,10 @@ whitelist = [ "deptycheck-docs", "pil-fun", "pil-dyn" ]
 ### Elab-util-extra ###
 #######################
 
+[custom.nightly-261130.specialise-data]
+url    = "https://github.com/UARTman/idris2-specialise-data"
+commit = "e625ada7bb53d9eb608d509efd34bc88a482bfc0"
+
 [custom.all.elab-util-extra]
 type = "local"
 path = "elab-util-extra"
