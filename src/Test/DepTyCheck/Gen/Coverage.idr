@@ -24,6 +24,10 @@ import Text.ANSI
 
 %default total
 
+----------------------------------------
+--- Small raw statistics aggregation ---
+----------------------------------------
+
 ||| Raw information of covered labels
 public export
 record ModelCoverage where
@@ -38,12 +42,13 @@ export
 Monoid ModelCoverage where
   neutral = MkModelCoverage empty
 
-MonadWriter ModelCoverage m => CanManageLabels m where
+export
+[WithModelCoverage] MonadWriter ModelCoverage m => CanManageLabels m where
   manageLabel l = tell $ MkModelCoverage $ singleton l 1
 
 export
 unGenD : MonadRandom m => MonadError () m => Gen em a -> m (ModelCoverage, a)
-unGenD = map swap . runWriterT . unGen {m = WriterT ModelCoverage $ m}
+unGenD = map swap . runWriterT . unGen {m = WriterT ModelCoverage $ m} {labels=WithModelCoverage}
 
 export %inline
 unGenD' : MonadRandom m => Gen em a -> m $ Maybe (ModelCoverage, a)
@@ -52,7 +57,7 @@ unGenD' = runMaybeT . unGenD {m = MaybeT m}
 export
 unGenTryAllD' : RandomGen g => (seed : g) -> Gen em a -> Stream (g, Maybe (ModelCoverage, a))
 unGenTryAllD' seed gen = do
-  let (seed, sv) = runRandom seed $ runMaybeT $ runWriterT $ unGen {m=WriterT ModelCoverage $ MaybeT Rand} gen
+  let (seed, sv) = runRandom seed $ runMaybeT $ runWriterT $ unGen {m=WriterT ModelCoverage $ MaybeT Rand} {labels=WithModelCoverage} gen
   (seed, map swap sv) :: unGenTryAllD' seed gen
 
 export
@@ -62,6 +67,10 @@ unGenTryAllD = map snd .: unGenTryAllD'
 export
 unGenTryND : RandomGen g => (n : Nat) -> g -> Gen em a -> LazyList (ModelCoverage, a)
 unGenTryND n = mapMaybe id .: take (limit n) .: unGenTryAllD
+
+------------------------------------
+--- Fully blown aggregation info ---
+------------------------------------
 
 ||| Higher-level coverage information, in terms of types and constructors, etc.
 export
