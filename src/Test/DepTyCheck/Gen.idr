@@ -373,7 +373,7 @@ unGenTryN n = mapMaybe id .: take (limit n) .: unGenTryAll
 
 ||| Tries once to pick a random value from a generator
 export
-pick : CanInitSeed g m => Functor m => Gen em a -> m $ Maybe a
+pick : CanInitSeed g m => (labels : CanManageLabels m) => Functor m => Gen em a -> m $ Maybe a
 pick gen = initSeed <&> flip evalRandom (unGen' gen)
 
 ||| Tries to pick a random value from a generator, returning the number of unsuccessful attempts, if generated successfully
