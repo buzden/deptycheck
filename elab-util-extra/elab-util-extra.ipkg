@@ -17,7 +17,8 @@ depends = collection-utils
         , fin-lizzie
         , mtl-tuple-impls
 
-modules = Language.Reflection.Compat
+modules = Deriving.Data.Discriminators
+        , Language.Reflection.Compat
         , Language.Reflection.Compat.Constr
         , Language.Reflection.Compat.TypeInfo
         , Language.Reflection.Expr

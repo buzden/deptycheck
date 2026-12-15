@@ -1,0 +1,11 @@
+1/1: Building Test (Test.idr)
+Error: Error during reflection: Name `Prelude.Types.Just` does not seem to be a type constructor
+
+Test:9:1--9:38
+ 5 | %default total
+ 6 |
+ 7 | %language ElabReflection
+ 8 |
+ 9 | %runElab deriveDiscriminators `{Just}
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
