@@ -1,0 +1,1720 @@
+User:
+Write a short bash script that meets all of these requirements. This script takes a timeout value and a command as input arguments. This script runs a given command. This script must print to stdout everything that the given command prints to stdout. This script must print to stderr everything that the given command prints to stderr. This script must finish successfully if the given command finishes successfully. This script must fail preserving the error code if the given command fails. This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr. At restart this script must end all subprocesses created with the given command. This script must pass signal 15 to all processes run by the given command, and finish itself afterwards. The code of this script must pass all requirements of the shellcheck linter. The code of this script must be readable and tacit.
+
+Assistant:
+[Start thinking]
+
+The user wants a bash script with very specific requirements. Let me break down the requirements:
+
+1. Takes a timeout value and a command as input arguments
+2. Runs the given command
+3. Prints to stdout everything the command prints to stdout (pass through)
+4. Prints to stderr everything the command prints to stderr (pass through)
+5. Finishes successfully if the command finishes successfully
+6. Fails preserving the error code if the command fails
+7. Restarts the given command with the given timeout if the command doesn't put anything to stdout or stderr (i.e., silence/no output) within the timeout
+8. At restart, must end all subprocesses created with the given command
+9. Must pass signal 15 (SIGTERM) to all processes run by the given command, and finish itself afterwards
+10. Must pass shellcheck linter
+11. Must be readable and "tacit" (concise/clean)
+
+Let me analyze the requirements more carefully:
+
+Requirement 7 & 8: "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr"
+- This means: if the command produces no output (stdout or stderr) within the timeout period, kill it and restart it
+- "with a given timeout" - I think this means restart with the same timeout value, or perhaps the timeout applies to each attempt? The phrasing is "restart the given command with a given timeout" - likely meaning restart it and apply the timeout again (so it's a loop)
+
+Wait, requirement 9: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+- This seems to refer to what happens when the timeout is reached (when no output is produced), or perhaps when the script itself receives a signal?
+- Actually, looking at the context: "At restart this script must end all subprocesses..." and "This script must pass signal 15 to all processes..."
+- So when we need to kill the command (either because timeout with no output, or perhaps when the script itself gets terminated?), we must send SIGTERM (15) to all processes in the process group
+
+Let me reconsider the flow:
+- Script takes: timeout (in seconds?) and command (with args)
+- It runs the command
+- It monitors stdout and stderr
+- If no output appears within timeout seconds, it kills the process group (sending SIGTERM to all), and restarts the command
+- This repeats until the command produces output or completes?
+
+Wait, requirement 7 says: "restart the given command with a given timeout if the given command does not put anything to its stdout or stderr"
+And requirement 8: "At restart this script must end all subprocesses created with the given command."
+
+So the logic seems to be:
+- Run command
+- Wait for output on stdout or stderr
+- If timeout expires with no output, kill all subprocesses (with SIGTERM), then restart the command
+- Keep doing this until... what? Until the command produces output? Or runs forever?
+
+Actually, requirement 9 might be clarifying how to kill: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+- This could mean: when the script is done (either success or final failure), it must send SIGTERM to any remaining processes and then exit? That doesn't make sense for success case.
+
+Let me re-read carefully:
+- "This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr."
+- "At restart this script must end all subprocesses created with the given command."
+- "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+Maybe requirement 9 is about the restart mechanism: when restarting (killing the old instance), pass signal 15 to all processes, then finish the old instance and start the new one? But it says "finish itself afterwards" which is ambiguous.
+
+Alternative interpretation:
+- The script runs the command with a timeout
+- If the command hangs (no output) for the timeout duration, kill it (SIGTERM to process group) and restart
+- But also, perhaps the script itself, when it receives a signal or when it's done, must clean up?
+
+Wait, "finish itself afterwards" - maybe it means after sending signal 15 to the processes, the script finishes (exits)? But that would contradict restarting.
+
+Let me look at requirement 9 again: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+Maybe this is about the case when the script is interrupted (e.g., Ctrl+C)? But that's not explicitly stated.
+
+Another interpretation: The script should handle the timeout by sending SIGTERM to the process group, and then the script should finish (exit) with the appropriate code? But requirement 7 says it should restart...
+
+Let me reconsider requirement 7: "This script must restart the given command with a given timeout if the given command does not put anything to its stdout or stderr."
+
+Maybe it means: if the command produces no output within the timeout, the script should kill it and restart it (loop). But requirement 9 says "finish itself afterwards" - this might refer to when the script finally decides to stop restarting (e.g., after some condition), it sends SIGTERM and exits?
+
+Or perhaps requirement 9 is poorly phrased and means: "When killing the command (for restart), the script must pass signal 15 to all processes... and [the old command] finishes afterwards" - i.e., the command finishes after receiving the signal.
+
+Given the context "At restart this script must end all subprocesses...", requirement 9 likely specifies HOW to end them: by sending SIGTERM (15) to all processes in the group.
+
+So the flow is:
+1. Parse timeout (first arg) and command (remaining args)
+2. Loop:
+   a. Start the command in a new process group (so we can kill the whole tree)
+   b. Monitor stdout and stderr for any output
+   c. If output appears, continue running the command to completion (letting it print normally)
+   d. If timeout expires with no output, send SIGTERM to the entire process group (all subprocesses), wait for them to die, then restart (go back to a)
+
+But wait, if we restart only when there's no output, and once there's output we let it run to completion... that makes sense for commands that might hang initially but then start working, or commands that are slow to start.
+
+But requirement 9 says "and finish itself afterwards" - this still puzzles me. Maybe it means that after sending SIGTERM to all processes (at restart time), the script should finish (i.e., the old execution finishes) and then restart? That's redundant with requirement 8.
+
+Another possibility: The script should run the command. If the command produces output, great, let it finish. If the command produces no output within timeout, kill it with SIGTERM to process group. But requirement 9 might mean that when the script itself terminates (e.g., due to the command finishing or due to an error), it should ensure all child processes get SIGTERM? No, that doesn't fit.
+
+Let me look at the exact wording again: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+Maybe "finish itself" refers to the script ending the process group (the "processes run by the given command") and then the script finishes itself (exits)? But when would it do that? Maybe when the timeout is reached and it decides NOT to restart? But requirement 7 says it MUST restart.
+
+Unless... requirement 7 and 9 are about different scenarios:
+- 7: If no output within timeout, restart (kill and start again)
+- 9: If the script receives a signal (like SIGINT or SIGTERM), it must forward signal 15 to all children and then exit?
+
+But it doesn't mention the script receiving a signal.
+
+Another interpretation: "finish itself afterwards" means after the command finishes (successfully or not), the script must... no.
+
+Let's look at requirement 6: "This script must fail preserving the error code if the given command fails."
+Requirement 5: "This script must finish successfully if the given command finishes successfully."
+
+So the script should exit with the same code as the command.
+
+Now, requirement 7: restart if no output. This implies a loop. But when does the loop end? Presumably when the command eventually produces output and then completes (successfully or with error).
+
+But what if the command never produces output? It would loop forever. Maybe that's acceptable? Or maybe there's a maximum number of retries? Not specified.
+
+Requirement 8: "At restart this script must end all subprocesses created with the given command." - So when we kill to restart, we must kill the entire process tree.
+
+Requirement 9: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+Maybe "finish itself afterwards" is a translation issue and means "the processes finish themselves afterwards" or "the script finishes them afterwards". Given "pass signal 15 to all processes... and finish itself afterwards", it likely means: send SIGTERM to the process group, wait for them to finish, then proceed (with the restart).
+
+So interpretation:
+- When timeout occurs with no output: send SIGTERM (15) to all processes in the command's process group, wait for them to exit, then restart the command.
+
+This satisfies:
+- Req 8: end all subprocesses at restart
+- Req 9: pass signal 15 to all processes... and [the script waits for them to] finish... afterwards [restart]
+
+Actually, "finish itself" might refer to the script finishing the process group. In some languages, "finish" can mean "terminate". But "itself" suggests the script finishes itself (exits). That would be contradictory with restarting unless it's the final termination.
+
+Wait, could requirement 9 be about the case where the command completes but leaves subprocesses? No, that's not typical.
+
+Let me consider that requirement 9 might be separate: the script, upon receiving any signal or upon normal termination, must send SIGTERM to all children and then exit. But that's standard cleanup.
+
+Given the ambiguity, I'll assume:
+- The script runs the command in a loop
+- Each iteration: start command in new process group, capture output (pass through), monitor for any output within timeout
+- If timeout with no output: kill process group with SIGTERM (15), wait, then loop (restart)
+- If output appears: let the command run to completion (no more timeout checks?), capture exit code, exit with that code
+- If the command finishes successfully (with or without output), exit 0
+- If the command fails, exit with its error code
+
+But requirement 7 says "restart... if the given command does not put anything to its stdout or stderr" - this could mean that the timeout applies only to the initial output, or to any period of silence? Probably the initial output, or any silence? Usually, "does not put anything" implies initially, or within the timeout window. I'll assume it means: if no output is produced within the timeout period after starting, kill and restart.
+
+But actually, it could mean: if at any point the command goes silent for the timeout duration, restart it. But that would be weird for commands that do computation without output. However, the requirement says "does not put anything to its stdout or stderr" which suggests no output at all, not just a pause. But to be safe, maybe it means any period of no output of length timeout triggers a restart? That would be annoying for commands that think for a long time between outputs.
+
+Given the context of "restart with a given timeout", I think it means: wait up to `timeout` seconds for any output. If none, kill and restart. Once output starts, let it run normally (or continue monitoring for silence?).
+
+But requirement 9 mentions "finish itself afterwards" which still bugs me. Let me consider that the script should run the command once, and if it hangs (no output) for timeout seconds, send SIGTERM to the process group and then the script finishes (exits) with... what code? But requirement 7 says "restart", not "terminate".
+
+Unless "restart" means "restart the timeout timer"? No, "restart the given command".
+
+Another thought: maybe the script is supposed to run the command, and if the command hangs (no output for timeout seconds), kill it (SIGTERM to group) and then restart the command (run it again). This repeats until the command produces output and completes.
+
+And requirement 9 "finish itself afterwards" might mean that after sending the SIGTERM, the script should wait for the processes to finish (so they "finish") before restarting? That would be "finish them afterwards", not "finish itself".
+
+Unless... in the context of the script, "itself" refers to the subprocess? No.
+
+Let's look for similar requirements online or standard patterns. This looks like a "watchdog" or "keepalive" pattern where a command is restarted if it stalls (produces no output).
+
+Given the shellcheck requirement and readability, I need to write clean bash.
+
+Key technical challenges:
+1. Running a command in its own process group so we can signal the whole tree
+2. Detecting if any output was produced within a timeout
+3. Passing through stdout and stderr while also detecting if anything was written
+4. Killing the process group with SIGTERM on timeout
+5. Preserving exit codes
+
+Implementation approach:
+- Use `setsid` to run the command in a new session/process group, or use `set -m` (job control) and `$!`
+- In bash, to get a process group, we can use `setsid` or just run in background and use `kill -- -$pid` if the process is a process group leader. But to ensure the command and its children are in a killable group, we should use `setsid` or `set -m` in a subshell.
+
+Actually, in bash, if we enable job control (`set -m`), background jobs are put in their own process groups. Then we can kill the group with `kill -TERM -- -$pid`.
+
+But we need to capture output to detect if anything was written. We can use a FIFO or a temp file, or use `tee` with process substitution, but we need to detect "any output" quickly.
+
+Simpler approach: redirect output to a temp file (or use `stdbuf`?). But we need to stream it through to stdout/stderr as it comes.
+
+We can use:
+```bash
+mkfifo fifo
+command < fifo > >(tee /dev/stdout) 2> >(tee /dev/stderr) &
+```
+But detecting if anything was written to the fifo is tricky.
+
+Alternative: use a wrapper that timestamps output or uses a "watchdog" approach with a timeout on read.
+
+Actually, we can do this:
+- Start the command with stdout and stderr redirected to a pipe or to a file that we monitor.
+- Use `timeout` command to monitor? No, `timeout` kills after a duration, but we want to kill only if NO OUTPUT.
+
+We can use a background watchdog process that checks if the output file is non-empty after timeout seconds.
+
+But we need to pass through output in real-time.
+
+Let's design the loop:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Parse args
+timeout_val=$1
+shift
+command=("$@")
+
+# Validate
+if [[ $# -eq 0 ]]; then
+  echo "Usage: $0 <timeout> <command> [args...]" >&2
+  exit 2
+fi
+
+# Function to run the command once
+run_command() {
+  local tmpout tmpfile
+  tmpout=$(mktemp)
+  # Run command in new process group
+  set -m
+  "${command[@]}" > >(cat) 2> >(cat) &  # This doesn't help with detection
+  local pid=$!
+  ...
+}
+```
+
+Better approach using named pipes or temporary files for detection:
+
+We can redirect stdout and stderr to separate files, and use `tail -f` or similar to stream them to the real stdout/stderr, while checking if the files are empty.
+
+But we need to detect "no output within timeout". We can:
+- Start the command with stdout/stderr redirected to temp files
+- In background, sleep for timeout_val, then check if files are empty. If empty, kill the process group.
+- But if output appears before timeout, we need to cancel the kill.
+
+This is a race condition. Better to use a single watchdog:
+
+```bash
+(
+  # watchdog
+  sleep "$timeout_val"
+  if [[ ! -s "$tmpfile" ]]; then  # if file is empty (no output)
+    kill -TERM -- "-$pid" 2>/dev/null || true
+  fi
+) &
+watchdog_pid=$!
+```
+
+But we need to cancel the watchdog if output appears. We can check periodically, or we can have the command write to the file and the watchdog check at the end.
+
+Actually, we can use `inotifywait` but that's not standard.
+
+Simpler: use `read` with timeout on a pipe.
+
+We can do:
+```bash
+exec 3>&1 4>&2  # save original stdout/stderr
+mkfifo fifo
+command > fifo 2>&1 &  # merge stdout and stderr to fifo? No, we need to separate them.
+```
+
+We need to preserve the separation of stdout and stderr.
+
+Let's use two FIFOs or two temp files with `tail -f`.
+
+But the requirement is to print to stdout everything the command prints to stdout, and to stderr everything to stderr. So we need to forward them separately.
+
+Approach:
+- Create two temp files (or use process substitution with file descriptors)
+- Run command with stdout > tmp1, stderr > tmp2
+- Start two background processes: `tail -f tmp1` to stdout, and `tail -f tmp2` to stderr
+- Monitor if tmp1 or tmp2 have any data within timeout
+
+But `tail -f` will hang if we don't kill it. And we need to clean up properly.
+
+Alternative: use `stdbuf` and `tee` with a side channel for detection? Complicated.
+
+Better approach: use a single pipe for detection, but separate the streams using prefixes or file descriptors? No, we need to preserve them.
+
+Actually, we can use file descriptors:
+```bash
+exec 5> >(cat)  # passthrough to stdout
+exec 6> >(cat >&2) # passthrough to stderr
+```
+But we still need to detect output.
+
+Let's think about the detection mechanism. We can use a named pipe (FIFO) for a "signal" that output has been produced. The command's stdout and stderr can be redirected to `tee` which writes to the real stdout/stderr and also touches a file or writes to a fifo to signal "output seen".
+
+Example:
+```bash
+mkfifo out_signal
+exec 3<>out_signal  # open read-write to avoid blocking
+
+# In the command:
+{ command > >(tee /dev/stdout; echo > out_signal) 2> >(tee /dev/stderr >&2; echo > out_signal) & }
+```
+But this is messy with process substitution and backgrounding.
+
+Simpler: use a temp file as a flag. When any output is produced, touch the file. Use `tee` to append to the file? No, that would duplicate output.
+
+We can use `tee` with a process substitution that writes to a flag file:
+```bash
+touch flag
+command 2> >(tee /dev/stderr | (read line; touch flag)) > >(tee /dev/stdout | (read line; touch flag)) &
+```
+But `read` will block until a line is read, and then the pipe might close or continue.
+
+Actually, we can use:
+```bash
+command 2> >(tee /dev/stderr >&2; touch flag) > >(tee /dev/stdout; touch flag) &
+```
+But `touch flag` only runs after `tee` finishes (when command finishes), not when first line is output.
+
+We need to detect the first byte. We can use `head -c 1` or similar.
+
+```bash
+command > >(tee /dev/stdout | { head -c 1 >/dev/null; touch flag; cat; }) 2> >(tee /dev/stderr >&2 | { head -c 1 >/dev/null; touch flag; cat; }) &
+```
+This is getting complicated and may not handle binary data well.
+
+Alternative: Don't use pipes for the command's stdout/stderr. Instead, redirect to files and use `tail -f` to stream them, and check file size.
+
+```bash
+tmp_out=$(mktemp)
+tmp_err=$(mktemp)
+flag=$(mktemp)
+
+# Start streaming
+tail -f "$tmp_out" &
+tail_pid_out=$!
+tail -f "$tmp_err" >&2 &
+tail_pid_err=$!
+
+# Start command
+set -m
+"${command[@]}" > "$tmp_out" 2> "$tmp_err" &
+cmd_pid=$!
+
+# Watchdog
+(
+  sleep "$timeout"
+  if [[ ! -s "$tmp_out" && ! -s "$tmp_err" ]]; then
+    kill -TERM -- "-$cmd_pid" 2>/dev/null
+  fi
+) &
+watchdog=$!
+
+wait $cmd_pid
+exit_code=$?
+kill $watchdog 2>/dev/null
+kill $tail_pid_out $tail_pid_err 2>/dev/null
+```
+
+But this has issues:
+- `tail -f` on an empty file will wait, but when the file gets data, it outputs it. But when the command finishes, `tail -f` won't exit (it waits for more data). We need to kill it.
+- The watchdog only checks once after timeout. If output appears at timeout-1, it's fine. But if output appears after timeout, we've already killed it. That's correct per requirements (timeout is the max wait for initial output).
+- But what if output appears, then the command continues? The watchdog has already been killed (if we kill it when we detect output), or we can let it check once.
+
+Actually, the watchdog should be killed as soon as we see output. But detecting output requires polling.
+
+We can poll in a loop:
+```bash
+while kill -0 $cmd_pid 2>/dev/null; do
+  if [[ -s "$tmp_out" || -s "$tmp_err" ]]; then
+    # output detected, kill watchdog or break
+    break
+  fi
+  sleep 0.1
+  # check if timeout exceeded
+done
+```
+
+But we need a precise timeout.
+
+Better: use `read -t` on a pipe.
+
+Let's go back to the FIFO approach but simpler. We can combine stdout and stderr for the purpose of detecting "any output", but we need to separate them for forwarding.
+
+We can use a single FIFO for detection, and separate redirection for output:
+
+```bash
+mkfifo detect_fifo
+exec 3<>detect_fifo  # keep it open
+
+# Redirect command stdout to a pipe that writes to real stdout and to detect_fifo
+# But we can't easily tee to both without tee.
+command > >(tee /dev/stdout > detect_fifo) 2> >(tee /dev/stderr >&2 > detect_fifo) &
+```
+Wait, `tee` writes to files and stdout. So `tee /dev/stdout detect_fifo` writes to stdout and to detect_fifo. But we want the command's stdout to go to the script's stdout, and also signal detection.
+
+So:
+```bash
+command > >(tee /dev/fd/1 detect_fifo) 2> >(tee /dev/fd/2 detect_fifo >&2) &
+```
+But `tee` with two outputs: one to stdout (which is the pipe back to us?), no.
+
+Let's clarify file descriptors:
+- The script's stdout is fd 1, stderr is fd 2.
+- We want the command's stdout to appear on the script's stdout.
+- We can do: `command > >(cat)` which pipes command's stdout through `cat` to the script's stdout? No, process substitution `>(cat)` creates a pipe where `cat` reads from the pipe and writes to its stdout, which is inherited from the script, so yes, it goes to the script's stdout.
+
+So: `command > >(tee /dev/stdout detect_fifo)` - here `tee` writes to `/dev/stdout` (which is the script's stdout) and to `detect_fifo`.
+
+Similarly for stderr: `command 2> >(tee /dev/stderr detect_fifo >&2)` - wait, `tee /dev/stderr` writes to stderr (the script's stderr), and we also want it to go to detect_fifo. But `tee` writes to all files specified and to stdout. So `tee /dev/stderr detect_fifo` writes to `/dev/stderr` (script's stderr) and `detect_fifo`, and also to its own stdout. We need to redirect `tee`'s stdout to the script's stderr or discard it? Actually, we want the output to go to the script's stderr, so we should do `2> >(tee detect_fifo >&2)`? No.
+
+Let's think: process substitution `2> >(cmd)` means the command's stderr is connected to a pipe, and `cmd` reads from that pipe. `cmd`'s stdout goes to... the script's stdout by default? No, process substitution creates a pipe, and the command inside runs with stdin connected to the pipe, and stdout/stderr inherited from the parent shell. So if we do `2> >(tee /dev/stderr detect_fifo)`, then:
+- `tee` reads from the pipe (command's stderr)
+- `tee` writes to `/dev/stderr` (which is the script's stderr, since fd 2 is open) and to `detect_fifo`
+- `tee` also writes to its stdout, which is the script's stdout (fd 1) - that's wrong! We don't want stderr data on stdout.
+
+So we need to redirect `tee`'s stdout somewhere else, like /dev/null, or use `>&2` to send it to stderr.
+
+So: `2> >(tee detect_fifo >&2)` - this writes to `detect_fifo` and to stdout (of tee), which we redirect to fd 2 (the script's stderr). So: `2> >(tee detect_fifo >&2)`. But does `tee` write to `detect_fifo` and to stdout? Yes. Then stdout is redirected to stderr. So effectively, the data goes to `detect_fifo` and to the script's stderr. Good.
+
+Similarly for stdout: `> >(tee detect_fifo)` - writes to `detect_fifo` and to stdout (of tee), which is the script's stdout. Good.
+
+So:
+```bash
+command > >(tee detect_fifo) 2> >(tee detect_fifo >&2) &
+```
+This sends both stdout and stderr of the command to `detect_fifo` (for detection) and to the appropriate script fds.
+
+Now, the main script can read from `detect_fifo` with a timeout to detect if any data arrives.
+
+```bash
+mkfifo detect_fifo
+exec 3<>detect_fifo  # open read-write so it doesn't block on open
+
+# Start command
+set -m
+"${command[@]}" > >(tee detect_fifo) 2> >(tee detect_fifo >&2) &
+pid=$!
+
+# Wait for output or timeout
+if read -t "$timeout" -u 3 line; then
+  # Output detected! Consume the rest? Actually, we just need to know output happened.
+  # But we need to drain the fifo so the tee processes don't block? No, tee will keep writing.
+  # Actually, we can just break the loop and let the command run to completion.
+  :
+else
+  # Timeout, no output. Kill process group with SIGTERM.
+  kill -TERM -- "-$pid" 2>/dev/null
+  wait "$pid"
+  # Restart...
+fi
+```
+
+But there's a problem: `read -t` reads one line. If the command outputs binary data without newlines, it might block. We should use `read -N 1` or `dd` to read one byte.
+
+In bash, `read -t timeout -n 1` reads one character. That might work for text, but for binary it might be an issue, but we just need to detect any byte.
+
+So: `if read -t "$timeout" -n 1 -u 3 char; then`
+
+But `read` with `-n 1` and `-t` should work.
+
+However, once we detect output, we want to stop reading from the fifo and let the command finish, forwarding all output. But the `tee` processes are writing to the fifo, and if we stop reading, they might block when the fifo buffer fills up. So we need to keep draining the fifo or close our end.
+
+Actually, we can just read all remaining data from the fifo and discard it (since `tee` already wrote it to stdout/stderr), but we don't want to block on read after the command finishes.
+
+Better approach: once output is detected, we kill the `tee` processes? No, we want to keep the output flowing.
+
+Alternative: don't use a fifo for detection. Use a temp file as mentioned earlier, but with `tail -f` and checking file size.
+
+Let's reconsider the temp file approach with better cleanup.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+timeout_val=$1
+shift
+cmd=("$@")
+
+while true; do
+  # Create temp files
+  out_file=$(mktemp)
+  err_file=$(mktemp)
+
+  # Start command in new process group
+  set -m
+  "${cmd[@]}" >"$out_file" 2>"$err_file" &
+  pid=$!
+  set +m
+
+  # Start streaming output
+  tail -f "$out_file" &
+  out_tail=$!
+  tail -f "$err_file" >&2 &
+  err_tail=$!
+
+  # Wait for output or timeout
+  # We poll the file sizes
+  start=$SECONDS
+  output_seen=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ -s "$out_file" || -s "$err_file" ]]; then
+      output_seen=1
+      break
+    fi
+    if (( SECONDS - start >= timeout_val )); then
+      break
+    fi
+    sleep 0.1
+  done
+
+  if (( output_seen == 0 )); then
+    # No output within timeout, kill with SIGTERM
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    kill "$out_tail" "$err_tail" 2>/dev/null || true
+    rm -f "$out_file" "$err_file"
+    continue  # restart
+  fi
+
+  # Output was seen, wait for command to finish
+  wait "$pid"
+  exit_code=$?
+
+  # Clean up tails (they will exit when files are removed? No, tail -f waits forever)
+  kill "$out_tail" "$err_tail" 2>/dev/null || true
+  wait "$out_tail" "$err_tail" 2>/dev/null || true
+
+  rm -f "$out_file" "$err_file"
+  exit "$exit_code"
+done
+```
+
+Issues with this:
+- `sleep 0.1` might not be portable (GNU sleep supports fractional, but some don't). We can use `sleep 1` and adjust, or use a loop with `read -t 0.1`.
+- `set -m` might not be necessary if we use `setsid`, but `setsid` might not be available everywhere. However, `set -m` in a script works in bash.
+- `kill -TERM -- "-$pid"` sends to the process group. This requires the process to be a process group leader. With `set -m`, background jobs are in their own process groups, and `$!` is the pid of the leader.
+- The `tail -f` processes will keep running after the command finishes if we don't kill them. We kill them after `wait "$pid"`.
+- But `tail -f` on a file that is removed might still hold the fd. We should kill them before removing files.
+- Also, `tail -f` might not output the last chunk if the file is removed quickly, but since we `wait` for the command first, the file is complete, and `tail -f` should have output it all (though there might be a small race). To be safe, we could use `cat` after the command finishes, but `tail -f` should be fine.
+
+But there's a bigger issue: when we detect output and break the loop, we `wait "$pid"`, but the `tail` processes are still running and outputting. That's fine. But we need to make sure we don't lose any output. `tail -f` starts from the beginning of the file by default? No, `tail -f` starts from the last 10 lines by default. We need `tail -n +1 -f` or `cat` first then `tail -f`. Actually, `tail -f` without `-n` starts from the end (last 10 lines). We want all output.
+
+So we should use `tail -n +1 -f "$out_file"` to start from the first line.
+
+Also, `tail -f` follows the file by name, so if we delete and recreate, it might follow the new file, but we're killing it before deleting.
+
+But the polling loop with `sleep 0.1` is not very elegant. We can use `inotifywait` if available, but for portability, polling is fine.
+
+However, shellcheck will complain about `sleep 0.1` if we use it? No, but it might complain about `(( ))` and other things. Let's make sure it's clean.
+
+Also, `set -e` might cause issues with `wait` returning non-zero. We need to handle exit codes carefully.
+
+Requirement 6: fail preserving the error code. So if the command fails, we must exit with that code. But if we are in a loop and restarting, when do we give up? The requirement implies we restart indefinitely until the command produces output and finishes? Or maybe we only restart once? "restart the given command" (singular) but could imply multiple times. I'll assume infinite retries until success or manual intervention.
+
+But requirement 9: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+Wait, maybe I misinterpreted requirement 7. Maybe it means: run the command. If it doesn't output anything within timeout, kill it (SIGTERM to all), and then the script finishes (exits) with... what code? But requirement 7 says "restart", not "finish".
+
+Unless "restart" means "restart the timeout", i.e., reset the timer? No, "restart the given command".
+
+Another interpretation: The script runs the command. It monitors output. If no output for timeout seconds, it kills the command (SIGTERM to process group) and then restarts the command. This is a watchdog that retries.
+
+And requirement 9 might mean: when the script finally exits (e.g., after the command succeeds or fails), it must ensure any remaining processes get SIGTERM? But if the command succeeded, there are no remaining processes.
+
+Maybe requirement 9 is about the kill mechanism: "pass signal 15 to all processes... and [the script] finish[es] itself afterwards" - meaning the script terminates the old process group and then proceeds (restarts). So "finish itself" is a mistranslation of "terminate them" or "finish the termination".
+
+Given the ambiguity, I'll assume requirement 9 means: when killing the command (for restart), use SIGTERM (signal 15) sent to the entire process group, and wait for them to finish before restarting.
+
+Now, about shellcheck: the script must pass `shellcheck` with no errors (or at least all requirements, meaning it should be clean). So I need to quote everything, use `local` in functions, avoid `eval`, etc.
+
+Let's write a clean version using functions.
+
+Structure:
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "Usage: $0 <timeout-seconds> <command> [args...]" >&2
+  exit 2
+}
+
+if [[ $# -lt 2 ]]; then
+  usage
+fi
+
+timeout_val=$1
+shift
+cmd=("$@")
+
+# Validate timeout is a number
+if ! [[ "$timeout_val" =~ ^[0-9]+$ ]]; then
+  echo "Timeout must be a positive integer" >&2
+  exit 2
+fi
+
+run_once() {
+  local out_file err_file pid out_tail err_tail
+  local start output_seen exit_code
+
+  out_file=$(mktemp)
+  err_file=$(mktemp)
+
+  # Run in new process group
+  set -m
+  "${cmd[@]}" >"$out_file" 2>"$err_file" &
+  pid=$!
+  set +m
+
+  # Stream output
+  tail -n +1 -f "$out_file" &
+  out_tail=$!
+  tail -n +1 -f "$err_file" >&2 &
+  err_tail=$!
+
+  start=$SECONDS
+  output_seen=0
+
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ -s "$out_file" || -s "$err_file" ]]; then
+      output_seen=1
+      break
+    fi
+    if (( SECONDS - start >= timeout_val )); then
+      break
+    fi
+    sleep 0.1
+  done
+
+  if (( output_seen == 0 )); then
+    # No output, kill with SIGTERM
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    kill "$out_tail" "$err_tail" 2>/dev/null || true
+    wait "$out_tail" "$err_tail" 2>/dev/null || true
+    rm -f "$out_file" "$err_file"
+    return 1  # Signal to retry
+  fi
+
+  # Output seen, wait for completion
+  wait "$pid"
+  exit_code=$?
+  kill "$out_tail" "$err_tail" 2>/dev/null || true
+  wait "$out_tail" "$err_tail" 2>/dev/null || true
+  rm -f "$out_file" "$err_file"
+  return "$exit_code"
+}
+
+while true; do
+  if run_once; then
+    exit 0
+  else
+    code=$?
+    if [[ $code -eq 1 ]]; then
+      # Timeout, retry
+      continue
+    else
+      # Command failed with code $code
+      exit "$code"
+    fi
+  fi
+done
+```
+
+Problems:
+- `set -e` will cause the script to exit if `wait "$pid"` returns non-zero (which it will if the command fails). We need to handle that.
+- In `run_once`, when we `wait "$pid"` after output seen, if the command fails, `wait` returns non-zero, and with `set -e`, the function exits immediately, skipping cleanup. We need to capture the exit code without triggering `set -e`.
+
+Solution: use `wait "$pid" || exit_code=$?` or disable `set -e` locally.
+
+Better:
+```bash
+  if wait "$pid"; then
+    exit_code=0
+  else
+    exit_code=$?
+  fi
+```
+But with `set -e`, `wait "$pid"` failing will exit the script. So we need `set +e` around it, or use `|| true` and capture `$?` differently.
+
+Standard pattern:
+```bash
+  wait "$pid"
+  exit_code=$?
+```
+This doesn't work with `set -e` because `wait` returning non-zero triggers exit. So:
+```bash
+  set +e
+  wait "$pid"
+  exit_code=$?
+  set -e
+```
+
+Or:
+```bash
+  if wait "$pid"; then
+    exit_code=0
+  else
+    exit_code=$?
+  fi
+```
+This is safe with `set -e` because the `if` condition handles the error.
+
+Similarly for other commands.
+
+Also, `tail -n +1 -f` might not be available on all systems (BSD tail uses `-n +1` too, I think). GNU tail supports `-n +1`. BSD tail (macOS) also supports `-n +1`. So it should be fine.
+
+But `tail -f` on macOS doesn't support `-f` with `-n +1`? Actually it does.
+
+However, using `tail -f` creates extra processes that we need to manage. We also need to ensure that when we kill the process group, the `tail` processes are not in that group. Since we started them after `set +m`, they are in the script's process group, not the command's. So killing `- "$pid"` won't kill them. Good.
+
+But when we kill the command's process group with `kill -TERM -- "-$pid"`, we should wait for it to die before restarting.
+
+Also, we need to make sure that `sleep 0.1` is not flagged by shellcheck. Shellcheck might suggest using `read -t` instead of `sleep` for portability, but `sleep 0.1` is fine on GNU and BSD. However, to be safe and elegant, we can use `read -t 0.1` from `/dev/null` or similar, but that's not portable.
+
+Actually, we can avoid polling by using a different mechanism: use `timeout` to limit the wait for output on a pipe.
+
+Let's go back to the FIFO approach but solve the blocking issue.
+
+We can use a FIFO for detection, and once we detect output, we switch to "pass-through mode" by just waiting for the command and letting the `tee` processes handle the output (but we need to drain the FIFO).
+
+Actually, simpler: once output is detected, we can kill the `tee` processes and just redirect the command's output directly? No, the command is already running with redirection.
+
+Alternative: use `stdbuf` and line-buffered output, but that's not reliable.
+
+Another idea: use `coproc` or file descriptor monitoring.
+
+But the temp file approach with polling is straightforward and readable. To make it shellcheck-clean and avoid `sleep 0.1`, we can use a loop with `read -t 1` or just `sleep 1` and adjust the timeout check. But 1 second granularity might be too coarse. However, the requirement doesn't specify precision.
+
+We can use:
+```bash
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ -s "$out_file" || -s "$err_file" ]]; then
+      output_seen=1
+      break
+    fi
+    (( SECONDS - start >= timeout_val )) && break
+    sleep 1
+  done
+```
+This checks every second. If timeout is 5, it might wait up to 6 seconds. Acceptable? Maybe.
+
+But shellcheck might complain about `(( ... ))` if not handled properly. Actually `(( ))` is fine.
+
+To make it more precise, we can use `read -t 0.1` but that requires a file descriptor. We can do:
+```bash
+    read -t 0.1 < /dev/null || true
+```
+But that's not portable to all systems (though bash supports fractional timeouts on read with `-t`).
+
+Actually, `read -t 0.1` works in bash on Linux and macOS.
+
+But to keep it simple and readable, let's use `sleep 1` and assume the timeout is in whole seconds.
+
+Wait, the requirement says "a timeout value", doesn't specify unit, but usually seconds.
+
+Now, requirement 9: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+I think this confirms that on timeout, we send SIGTERM (15) to the process group. "finish itself afterwards" might mean the script should wait for the processes to finish (die) before restarting. So we `wait "$pid"` after killing.
+
+But `wait` will return immediately if the process is already dead, or wait until it dies. Since we sent SIGTERM, it should die soon. But if it ignores SIGTERM, we might need SIGKILL, but requirement specifies signal 15.
+
+Now, about "At restart this script must end all subprocesses created with the given command." - killing the process group with `-` does this.
+
+One issue: if the command spawns children that escape the process group (e.g., by calling `setsid`), they won't be killed. But we assume standard behavior.
+
+Now, shellcheck requirements: must pass all requirements. So we need:
+- Shebang
+- `set -euo pipefail` (or similar)
+- Quote all variables
+- Use `local` for function variables
+- Avoid `eval`
+- Check command existence if needed
+- Handle `shift` carefully
+
+Let's refine the script:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+  printf 'Usage: %s <timeout> <command> [args...]\n' "$0" >&2
+  exit 2
+fi
+
+timeout_seconds=$1
+shift
+command_args=("$@")
+
+if ! [[ "$timeout_seconds" =~ ^[0-9]+$ ]]; then
+  printf 'Timeout must be a non-negative integer\n' >&2
+  exit 2
+fi
+
+run_attempt() {
+  local out_file err_file cmd_pid tail_out tail_err
+  local start_time output_seen exit_code
+
+  out_file=$(mktemp)
+  err_file=$(mktemp)
+
+  # Run command in a new process group so we can signal the whole tree
+  set -m
+  "${command_args[@]}" >"$out_file" 2>"$err_file" &
+  cmd_pid=$!
+  set +m
+
+  # Stream output to our stdout/stderr
+  tail -n +1 -f "$out_file" &
+  tail_out=$!
+  tail -n +1 -f "$err_file" >&2 &
+  tail_err=$!
+
+  start_time=$SECONDS
+  output_seen=0
+
+  while kill -0 "$cmd_pid" 2>/dev/null; do
+    if [[ -s "$out_file" || -s "$err_file" ]]; then
+      output_seen=1
+      break
+    fi
+    if (( SECONDS - start_time >= timeout_seconds )); then
+      break
+    fi
+    sleep 1
+  done
+
+  if (( output_seen == 0 )); then
+    # No output within timeout: terminate the whole process group with SIGTERM
+    kill -TERM -- "-$cmd_pid" 2>/dev/null || true
+    wait "$cmd_pid" 2>/dev/null || true
+    kill "$tail_out" "$tail_err" 2>/dev/null || true
+    wait "$tail_out" "$tail_err" 2>/dev/null || true
+    rm -f "$out_file" "$err_file"
+    return 1
+  fi
+
+  # Output was produced: let the command run to completion
+  if wait "$cmd_pid"; then
+    exit_code=0
+  else
+    exit_code=$?
+  fi
+
+  kill "$tail_out" "$tail_err" 2>/dev/null || true
+  wait "$tail_out" "$tail_err" 2>/dev/null || true
+  rm -f "$out_file" "$err_file"
+  return "$exit_code"
+}
+
+while true; do
+  if run_attempt; then
+    exit 0
+  else
+    code=$?
+    if [[ "$code" -eq 1 ]]; then
+      continue  # Timeout with no output, retry
+    else
+      exit "$code"  # Command failed with specific code
+    fi
+  fi
+done
+```
+
+Issues to fix for shellcheck:
+- `local` declarations should be separate or combined, but shellcheck likes them on one line or separate, both fine.
+- `kill -0` is fine.
+- `wait "$cmd_pid" 2>/dev/null || true` - shellcheck might warn about `|| true` masking errors, but it's acceptable.
+- `rm -f` is fine.
+- The `while true` loop with `exit` inside is fine.
+
+But there's a bug: in `run_attempt`, when we detect output and `wait "$cmd_pid"`, if the command fails, `wait` returns non-zero, but we handle it with the `if` so `set -e` doesn't trigger. However, `exit_code=$?` inside `else` captures the exit code of `wait`, which is the command's exit code. Good.
+
+But when we return 1 for timeout, we need to make sure that `run_attempt` returning 1 is distinguishable from the command failing with code 1. The command could fail with code 1, and we would treat it as timeout and retry! That's a problem.
+
+Requirement 6: "fail preserving the error code if the given command fails." So if the command exits with 1, we must exit with 1, not retry.
+
+So we cannot use return code 1 to signal timeout. We need a different mechanism.
+
+Options:
+- Use a global variable to indicate timeout
+- Return a special code (like 125) for timeout, and check for that
+- Use stdout/stderr to signal, but that's messy
+
+Let's use a global variable `TIMED_OUT=0`, set it to 1 on timeout, and check it in the main loop.
+
+Revised `run_attempt`:
+```bash
+TIMED_OUT=0
+
+run_attempt() {
+  # ... same ...
+  if (( output_seen == 0 )); then
+    # ... kill ...
+    TIMED_OUT=1
+    return 0  # or any code, we check TIMED_OUT
+  fi
+  # ...
+  return "$exit_code"
+}
+
+while true; do
+  TIMED_OUT=0
+  run_attempt
+  code=$?
+  if [[ "$TIMED_OUT" -eq 1 ]]; then
+    continue
+  else
+    exit "$code"
+  fi
+done
+```
+
+But with `set -e`, if `run_attempt` returns non-zero (command failed), the script exits immediately before we can check `TIMED_OUT`. So we need to prevent `set -e` from triggering on `run_attempt`'s return.
+
+We can do:
+```bash
+  if run_attempt; then
+    code=0
+  else
+    code=$?
+  fi
+```
+This captures the code without `set -e` triggering.
+
+So:
+```bash
+while true; do
+  TIMED_OUT=0
+  if run_attempt; then
+    exit_code=0
+  else
+    exit_code=$?
+  fi
+
+  if [[ "$TIMED_OUT" -eq 1 ]]; then
+    continue
+  fi
+  exit "$exit_code"
+done
+```
+
+Now, inside `run_attempt`, when we detect timeout, we set `TIMED_OUT=1` and return 0 (or any value, we ignore it if TIMED_OUT=1).
+
+Also, we need to handle the case where `timeout_seconds` is 0. If timeout is 0, we should kill immediately if no output? Or wait 0 seconds. The regex `^[0-9]+$` allows 0. If 0, the loop `SECONDS - start >= 0` is immediately true, so we break and kill. That seems correct: if timeout is 0, we don't wait at all, and if no output yet, kill immediately. But we check `-s` files first, so if there's already output, we don't kill. That's fine.
+
+Now, about the `tail` processes: when we kill the command with SIGTERM, the files might still have data (partial output). We discard it by removing the files and killing tails. That's fine because we are restarting due to no output (the files were empty).
+
+But what if the command outputs something, we detect it, but then fails? We capture the exit code and exit with it. Good.
+
+One more issue: `tail -n +1 -f` on some systems might not support `-n +1` with `-f`. On GNU tail, it does. On BSD tail (macOS), `-n +1` is supported. On some minimal systems, maybe not. Alternative: use `cat` then `tail -f`, but `cat` will block until EOF. We can use `tail -f` with `-n +1` or use `sed -u '1!d'`? No.
+
+Actually, we can avoid `tail -f` entirely by using a different streaming method. Since we are already polling the files, we can just `cat` the files periodically? No, that would duplicate output.
+
+Better: use `tail --follow=name --retry`? No.
+
+Simplest portable way: use `cat` in a loop with `sleep`, but that's ugly.
+
+Or: use `while true; do cat "$out_file" 2>/dev/null; sleep 0.1; done` but that re-prints everything each time.
+
+So `tail -f` is the right tool. To ensure it starts from the beginning, we can use `tail -f -n +1` or on BSD `tail -f +1` (but `-n +1` is POSIX?).
+
+POSIX `tail` supports `-n number`. The `+number` syntax is for line numbers. `tail -n +1 -f` should work.
+
+If we want to be extra safe, we can do:
+```bash
+  tail -f "$out_file" --lines=+1  # GNU only
+```
+Or just:
+```bash
+  cat "$out_file" > /dev/null  # wait for initial? No.
+```
+
+Actually, we can use:
+```bash
+  tail -f "$out_file" &
+```
+and then immediately `cat "$out_file"` to catch the initial content, but that's racy.
+
+Better: use `tail -f -n +1 "$out_file"` which is supported by GNU and BSD.
+
+Now, shellcheck will check the script. Let's verify each line:
+
+- `#!/usr/bin/env bash` - good
+- `set -euo pipefail` - good
+- `if [[ $# -lt 2 ]]; then` - good
+- `printf '...' "$0"` - good
+- `timeout_seconds=$1` - good
+- `shift` - good
+- `command_args=("$@")` - good
+- `if ! [[ "$timeout_seconds" =~ ^[0-9]+$ ]]; then` - good, but shellcheck might suggest `[[ "$timeout_seconds" =~ ^[0-9]+$ ]]` without `!`, but `! [[ ... ]]` is fine. Or use `if [[ ! ... ]]`.
+- `local` declarations - good
+- `mktemp` - good
+- `set -m` / `set +m` - shellcheck might warn about modifying shell options in a script, but it's necessary here. We can add a comment.
+- `"${command_args[@]}"` - good
+- `tail -n +1 -f "$out_file" &` - shellcheck might warn about `tail` with `-f` not exiting, but it's backgrounded.
+- `sleep 1` - fine
+- `kill -TERM -- "-$cmd_pid"` - shellcheck might warn about `kill` with negative pid, but it's valid. The `--` is good practice.
+- `wait "$cmd_pid" 2>/dev/null || true` - shellcheck SC2317? No. SC2069? No. It's fine.
+
+One issue: `kill -0 "$cmd_pid"` to check if process exists. If the process has exited but is a zombie, `kill -0` succeeds. But we `wait` for it later, so it's fine.
+
+Actually, after the command finishes, `kill -0` will fail (process gone), so the loop exits. If output was seen, we proceed to `wait`, which reaps the zombie. Good.
+
+But if the command finishes successfully with no output, and timeout hasn't expired yet, the loop exits because `kill -0` fails, `output_seen` is 0, so we treat it as timeout and kill (already dead) and restart! That's wrong.
+
+We need to distinguish between "command finished" and "timeout with no output".
+
+So in the loop, if `kill -0` fails, we should break and check if output was seen. If no output and command finished, we should NOT restart, we should just return the exit code (0).
+
+Wait, requirement 7: "restart... if the given command does not put anything to its stdout or stderr". If the command finishes successfully with no output, does it count as "does not put anything"? Yes. But should we restart? The requirement says "if the given command does not put anything... restart". It doesn't say "if it doesn't put anything within the timeout". It says "with a given timeout", implying the timeout is the window to check.
+
+So: if the command finishes (successfully or not) with no output, and it finished before the timeout, we should not restart; we should return its exit code.
+
+But if it is still running after the timeout with no output, we kill and restart.
+
+So the logic should be:
+- Start command
+- Wait up to timeout seconds for either:
+  - The command to finish (check with `kill -0`), OR
+  - Output to appear (check file size)
+- If command finishes first (with or without output), return its exit code.
+- If output appears first, wait for command to finish, then return exit code.
+- If timeout expires and command is still running and no output, kill and restart.
+
+So we need to check in the loop if the command has finished.
+
+Revised loop:
+```bash
+  while true; do
+    if ! kill -0 "$cmd_pid" 2>/dev/null; then
+      # Command finished
+      break
+    fi
+    if [[ -s "$out_file" || -s "$err_file" ]]; then
+      output_seen=1
+      break
+    fi
+    if (( SECONDS - start_time >= timeout_seconds )); then
+      break
+    fi
+    sleep 1
+  done
+```
+
+After the loop:
+```bash
+  if kill -0 "$cmd_pid" 2>/dev/null; then
+    # Still running, and no output (because if output_seen, we would have broken, but we check anyway)
+    if (( output_seen == 0 )); then
+      # Timeout kill
+      TIMED_OUT=1
+      kill -TERM -- "-$cmd_pid" ...
+      wait ...
+      return 0
+    fi
+  fi
+  # Command finished (either normally or we broke due to output)
+  if wait "$cmd_pid"; then ...
+```
+
+Wait, if we broke due to output_seen=1, the command is still running, so we `wait` for it.
+
+If we broke due to timeout, the command is still running, we kill it.
+
+If we broke because command finished (`kill -0` failed), we `wait` to get exit code.
+
+So:
+
+```bash
+  while true; do
+    if ! kill -0 "$cmd_pid" 2>/dev/null; then
+      break  # finished
+    fi
+    if [[ -s "$out_file" || -s "$err_file" ]]; then
+      output_seen=1
+      break
+    fi
+    if (( SECONDS - start_time >= timeout_seconds )); then
+      break  # timeout
+    fi
+    sleep 1
+  done
+
+  if (( output_seen == 0 )) && kill -0 "$cmd_pid" 2>/dev/null; then
+    # Timeout and still running
+    TIMED_OUT=1
+    kill -TERM -- "-$cmd_pid" 2>/dev/null || true
+    wait "$cmd_pid" 2>/dev/null || true
+    # cleanup tails and files
+    ...
+    return 0
+  fi
+
+  # Command finished or output seen
+  if wait "$cmd_pid"; then
+    exit_code=0
+  else
+    exit_code=$?
+  fi
+  ...
+  return "$exit_code"
+```
+
+This looks correct.
+
+Now, what if the command finishes with no output before timeout? `kill -0` fails, we break with `output_seen=0`. Then we check `if (( output_seen == 0 )) && kill -0 ...` - the `kill -0` fails (command done), so we don't enter the timeout block. We proceed to `wait`, get exit code (0), and return 0. No restart. Good.
+
+What if command finishes with failure code 1 before timeout, no output? Same thing, we return 1. Good.
+
+What if command is still running after timeout with no output? We set TIMED_OUT=1, kill, return 0 (or whatever), and main loop sees TIMED_OUT=1 and continues (restarts). Good.
+
+What if output appears at timeout-1, we break with output_seen=1, command still running. We skip timeout block (output_seen=1), wait for command, get exit code, return it. Good.
+
+Now, requirement 9: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+In our code, on timeout we do `kill -TERM -- "-$cmd_pid"`. This sends SIGTERM (15) to the process group. Then we `wait` for it. This satisfies "pass signal 15 to all processes" and "finish itself afterwards" (the processes finish, then we proceed).
+
+But "finish itself" might mean the script should exit. But we are restarting, not exiting. However, if the user sends a signal to the script, we should forward it? The requirement doesn't say that.
+
+Maybe requirement 9 means that when the script is done (finally exits), it should have sent SIGTERM to any lingering processes. But if the command succeeded, there are none.
+
+Given the context, I think our interpretation is correct: on restart (timeout), send SIGTERM to the group and wait for them to finish.
+
+Now, shellcheck clean code. Let's write the final version carefully.
+
+One more thing: `tail -n +1 -f` might be flagged by shellcheck for using `tail` with `-f` and not handling the signal, but it's backgrounded, so it's fine.
+
+Also, we should trap signals to clean up temp files? Not required, but good practice. However, for "tacit" (concise) code, maybe skip.
+
+Let's write the script:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+  printf 'Usage: %s <timeout-seconds> <command> [args...]\n' "$0" >&2
+  exit 2
+fi
+
+timeout_seconds=$1
+shift
+command_args=("$@")
+
+if [[ ! "$timeout_seconds" =~ ^[0-9]+$ ]]; then
+  printf 'Error: timeout must be a non-negative integer\n' >&2
+  exit 2
+fi
+
+TIMED_OUT=0
+
+run_attempt() {
+  local out_file err_file cmd_pid tail_out tail_err
+  local start_time output_seen exit_code
+
+  out_file=$(mktemp)
+  err_file=$(mktemp)
+
+  set -m
+  "${command_args[@]}" >"$out_file" 2>"$err_file" &
+  cmd_pid=$!
+  set +m
+
+  tail -n +1 -f "$out_file" &
+  tail_out=$!
+  tail -n +1 -f "$err_file" >&2 &
+  tail_err=$!
+
+  start_time=$SECONDS
+  output_seen=0
+
+  while true; do
+    if ! kill -0 "$cmd_pid" 2>/dev/null; then
+      break
+    fi
+    if [[ -s "$out_file" || -s "$err_file" ]]; then
+      output_seen=1
+      break
+    fi
+    if (( SECONDS - start_time >= timeout_seconds )); then
+      break
+    fi
+    sleep 1
+  done
+
+  if (( output_seen == 0 )) && kill -0 "$cmd_pid" 2>/dev/null; then
+    TIMED_OUT=1
+    kill -TERM -- "-$cmd_pid" 2>/dev/null || true
+    wait "$cmd_pid" 2>/dev/null || true
+    kill "$tail_out" "$tail_err" 2>/dev/null || true
+    wait "$tail_out" "$tail_err" 2>/dev/null || true
+    rm -f "$out_file" "$err_file"
+    return 0
+  fi
+
+  if wait "$cmd_pid"; then
+    exit_code=0
+  else
+    exit_code=$?
+  fi
+
+  kill "$tail_out" "$tail_err" 2>/dev/null || true
+  wait "$tail_out" "$tail_err" 2>/dev/null || true
+  rm -f "$out_file" "$err_file"
+  return "$exit_code"
+}
+
+while true; do
+  TIMED_OUT=0
+  if run_attempt; then
+    code=0
+  else
+    code=$?
+  fi
+
+  if [[ "$TIMED_OUT" -eq 1 ]]; then
+    continue
+  fi
+
+  exit "$code"
+done
+```
+
+Let's check shellcheck issues:
+- SC2312? No.
+- SC2069? `> "$out_file"` is fine.
+- SC2317? Functions are called.
+- `set -m` might trigger SC??? but I think it's fine.
+- `sleep 1` is fine.
+- `kill -0` is fine.
+- `(( ... ))` is fine.
+- `return "$exit_code"` - if exit_code is empty, it might complain, but it's set.
+
+Potential issue: `tail -n +1 -f "$err_file" >&2 &` - the `>&2` redirects stdout of tail to stderr of the script. Since tail writes to stdout, this sends it to the script's stderr. Good.
+
+But `tail -n +1 -f "$out_file" &` sends tail's stdout to script's stdout. Good.
+
+Now, when we `kill "$tail_out" "$tail_err"`, we might want to use `-TERM` but default is TERM anyway.
+
+One issue: when the command finishes, `tail -f` will not exit because the file still exists. We kill it explicitly. Good.
+
+But there's a race: after `wait "$cmd_pid"`, the file is complete, but `tail` might not have output the last lines yet because it's still following. We kill it immediately, potentially losing the last few bytes.
+
+To avoid this, after `wait "$cmd_pid"`, we should `cat` the remaining content or just wait a moment. But `tail -f` outputs data as it arrives, so by the time the process exits and we `wait`, `tail` should have output everything, but there might be buffering.
+
+To be safe, we can do: after `wait "$cmd_pid"`, we can `kill "$tail_out"` and then `cat "$out_file"` to get any remaining? But `cat` would duplicate what tail already printed.
+
+Better: use `tail -f` with `--pid`? No.
+
+Alternative: don't use `tail -f`. Instead, redirect command output directly to stdout/stderr, but use a "tee" to a file for detection.
+
+Let's try that approach again, more carefully.
+
+```bash
+  out_file=$(mktemp)
+  err_file=$(mktemp)
+
+  set -m
+  "${command_args[@]}" > >(tee "$out_file") 2> >(tee "$err_file" >&2) &
+  cmd_pid=$!
+  set +m
+```
+
+Here:
+- Command's stdout goes to process substitution `>(tee "$out_file")`. The `tee` writes to `$out_file` and to its stdout, which is the script's stdout (inherited). So output appears on script's stdout and in the file.
+- Command's stderr goes to `>(tee "$err_file" >&2)`. The `tee` writes to `$err_file` and to its stdout, which is redirected to fd 2 (script's stderr). So output appears on script's stderr and in the file.
+
+This way, we don't need `tail -f` processes. We just monitor the files.
+
+And we don't lose output at the end because `tee` writes immediately as it reads.
+
+So the command's output is passed through in real-time by `tee`.
+
+Now, the script just needs to check the files for emptiness.
+
+This is much cleaner! No extra tail processes to manage.
+
+So `run_attempt` becomes:
+
+```bash
+run_attempt() {
+  local out_file err_file cmd_pid
+  local start_time output_seen exit_code
+
+  out_file=$(mktemp)
+  err_file=$(mktemp)
+
+  set -m
+  "${command_args[@]}" > >(tee "$out_file") 2> >(tee "$err_file" >&2) &
+  cmd_pid=$!
+  set +m
+
+  start_time=$SECONDS
+  output_seen=0
+
+  while true; do
+    if ! kill -0 "$cmd_pid" 2>/dev/null; then
+      break
+    fi
+    if [[ -s "$out_file" || -s "$err_file" ]]; then
+      output_seen=1
+      break
+    fi
+    if (( SECONDS - start_time >= timeout_seconds )); then
+      break
+    fi
+    sleep 1
+  done
+
+  if (( output_seen == 0 )) && kill -0 "$cmd_pid" 2>/dev/null; then
+    TIMED_OUT=1
+    kill -TERM -- "-$cmd_pid" 2>/dev/null || true
+    wait "$cmd_pid" 2>/dev/null || true
+    rm -f "$out_file" "$err_file"
+    return 0
+  fi
+
+  if wait "$cmd_pid"; then
+    exit_code=0
+  else
+    exit_code=$?
+  fi
+
+  rm -f "$out_file" "$err_file"
+  return "$exit_code"
+}
+```
+
+This is much simpler! And no tail processes.
+
+But we need to make sure the process substitution doesn't create processes that are hard to kill. The `tee` processes are children of the shell, not of the command? Actually, with `>(cmd)`, the shell forks a process for `cmd` and connects the command's fd to a pipe to that process. The `cmd` (tee) is a child of the shell. When we kill the command's process group (`-$cmd_pid`), the `tee` processes are not in that group (they are in the shell's group), so they survive. But when the command dies, the pipe closes, and `tee` gets EOF and exits. So we don't need to kill them explicitly. Good.
+
+However, `tee` might still be running when we remove the temp files. We should wait for them? Not necessary if we don't care, but to be clean, we could wait, but we don't have their pids easily.
+
+Actually, we can capture the pids of the tee processes? Not easily with process substitution.
+
+But it's fine, they will exit on their own when the command dies and the pipe closes.
+
+One issue: if we kill the command with SIGTERM, the pipe closes, tee exits. Good.
+
+Now, shellcheck on this version:
+- `> >(tee "$out_file")` - shellcheck might warn about process substitution? No, it's fine.
+- `2> >(tee "$err_file" >&2)` - the `>&2` inside might be confusing. Shellcheck might suggest `2>&2`? No. Let's verify: `tee "$err_file" >&2` means run tee with stdout redirected to stderr (fd 2 of the script). Since the process substitution inherits the shell's fds, and we redirect the command's fd 2 to the pipe, the tee inside reads from the pipe and writes to `$err_file` and to its stdout, which we redirect to fd 2. So the script's stderr gets the data. Good.
+
+But shellcheck might complain about `>&2` being redundant? No, it's necessary to send tee's stdout to stderr.
+
+Actually, `2> >(tee "$err_file" >&2)` can be simplified? The `>&2` is needed because tee writes to stdout by default, and we want that to go to the script's stderr.
+
+Alternative: `2> >(tee "$err_file" 1>&2)` - same thing.
+
+Shellcheck should be happy.
+
+Now, the main loop:
+
+```bash
+while true; do
+  TIMED_OUT=0
+  if run_attempt; then
+    code=0
+  else
+    code=$?
+  fi
+
+  if [[ "$TIMED_OUT" -eq 1 ]]; then
+    continue
+  fi
+
+  exit "$code"
+done
+```
+
+This looks good.
+
+But we need to handle the case where `timeout_seconds` is 0. The regex allows 0. If 0, the loop checks `SECONDS - start >= 0` which is true immediately, so if no output yet, it breaks and kills. That's correct.
+
+One more requirement: "This script must print to stdout everything that the given command prints to stdout." - With `tee`, we do print it. But `tee` buffers? `tee` writes immediately (it's not fully buffered when writing to stdout, usually line buffered or unbuffered? Actually, `tee` uses stdout which is line-buffered if terminal, but when redirected to a pipe (as in process substitution), it's fully buffered. So output might not appear immediately!
+
+Ah, that's a problem. The `tee` in the process substitution writes to a pipe (to the script's stdout?), no.
+
+Let's trace:
+- Script's stdout is fd 1.
+- `> >(tee "$out_file")` redirects the command's fd 1 to a pipe. The other end of the pipe is connected to the stdin of `tee`.
+- `tee` writes to `$out_file` (a regular file, buffered) and to its stdout (fd 1).
+- `tee`'s stdout is inherited from the shell, which is the script's stdout (fd 1).
+- If the script's stdout is a terminal, tee's stdout is line-buffered, so output appears line by line.
+- If the script's stdout is a pipe (e.g., when this script is piped to something else), tee's stdout is fully buffered, so output might be delayed until the buffer fills or tee exits.
+
+But the requirement is just that the script prints everything, not necessarily in real-time. However, for the timeout detection, we care about whether the command produced output, not whether it appeared at the script's stdout. The `tee` writes to `$out_file` immediately? `tee` writes to files as it reads them, and file writes are usually buffered, but `tee` does `write()` system calls as it reads, so the file gets the data (though maybe not immediately flushed to disk, but the file size increases in the cache). The `-s` test checks if the file size is > 0, which uses the cached file size, so it should work immediately.
+
+So detection works even if output is buffered at the script's stdout level.
+
+But to ensure real-time passthrough, we can use `stdbuf -o0` or `tee` with `--output-error`? No, we can set `stdbuf` on the command, or use `unbuffer` from expect, but that's external.
+
+Alternatively, we can avoid `tee` and use file descriptors directly with a small helper.
+
+But for the purpose of this script, `tee` is acceptable. The output will be printed, just maybe buffered if stdout is not a tty. But the requirement doesn't specify real-time.
+
+However, if the command produces output and then hangs, and we want to see that output before the timeout... but we only care about whether output was produced for the restart logic. The actual output passthrough is secondary.
+
+So `tee` is fine.
+
+But shellcheck might warn about `tee` in process substitution? No.
+
+Now, let's verify requirement 9 again: "This script must pass signal 15 to all processes run by the given command, and finish itself afterwards."
+
+In our code, we do `kill -TERM -- "-$cmd_pid"`. This sends SIGTERM to the process group. Then we `wait "$cmd_pid"`. This waits for the process to finish. So the processes finish (due to SIGTERM), then we proceed. This seems to satisfy it.
+
+But "finish itself" - does it mean the script should exit after sending the signal? If so, we wouldn't restart. But requirement 7 says restart. So "finish itself" must refer to the processes finishing, or the script finishing the termination of the processes.
+
+Given the context, I'll keep it as is.
+
+Now, let's make sure the script handles signals properly. If the user sends SIGTERM to the script, should it forward to the child? Not required, but good practice. However, for tacit code, we skip.
+
+One final check: shellcheck will flag `set -m` and `set +m` as "Modification of shell options" but it's allowed. It might suggest using `trap` to restore, but since we do `set +m` immediately, it's fine.
+
+Also, `kill -0` might be flagged if the variable is empty, but we ensure it's set.
+
+Let's write the final script with comments for readability.
+
+Wait, "tacit" means concise, so maybe minimal comments, but readable.
+
+Final script:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+  printf 'Usage: %s <timeout-seconds> <command> [args...]\n' "$0" >&2
+  exit 2
+fi
+
+timeout_seconds=$1
+shift
+cmd=("$@")
+
+[[ "$timeout_seconds" =~ ^[0-9]+$ ]] || { printf 'Timeout must be a non-negative integer\n' >&2; exit 2; }
+
+TIMED_OUT=0
+
+run_attempt() {
+  local out err pid start seen code
+  out=$(mktemp)
+  err=$(mktemp)
+
+  set -m
+  "${cmd[@]}" > >(tee "$out") 2> >(tee "$err" >&2) &
+  pid=$!
+  set +m
+
+  start=$SECONDS
+  seen=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ -s "$out" || -s "$err" ]]; then
+      seen=1
+      break
+    fi
+    (( SECONDS - start >= timeout_seconds )) && break
+    sleep 1
+  done
+
+  if (( seen == 0 )) && kill -0 "$pid" 2>/dev/null; then
+    TIMED_OUT=1
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    rm -f "$out" "$err"
+    return 0
+  fi
+
+  if wait "$pid"; then code=0; else code=$?; fi
+  rm -f "$out" "$err"
+  return "$code"
+}
+
+while true; do
+  TIMED_OUT=0
+  if run_attempt; then rc=0; else rc=$?; fi
+  [[ "$TIMED_OUT" -eq 1 ]] && continue
+  exit "$rc"
+done
+```
+
+Check shellcheck:
+- `[[ "$timeout_seconds" =~ ^[0-9]+$ ]] || { ... }` - shellcheck might prefer `if ! ...`, but this is valid.
+- `(( SECONDS - start >= timeout_seconds )) && break` - shellcheck might warn about `(( ))` returning non-zero, but it's used with `&&`, so it's fine.
+- `if wait "$pid"; then code=0; else code=$?; fi` - this is good.
+- `[[ "$TIMED_OUT" -eq 1 ]] && continue` - might be flagged as "SC2015: Note that A && B differs from A || B", but it's correct here: if TIMED_OUT is 1, continue. If not, the `&&` fails, and with `set -e`, would the script exit? No, because it's the last command in the loop? Actually, if the condition is false, `[[ ... ]]` returns 1, and `&&` short-circuits, so the overall command returns 1. With `set -e`, a failing command at the end of a loop body doesn't exit the script because the loop continues? Actually, `set -e` causes exit if a command fails, unless it's part of a condition or in a pipeline with `||`. Here, `[[ ... ]] && continue` is not a condition for `if` or `while`, it's just a command. If `[[ ... ]]` fails (returns 1), the `&&` doesn't execute `continue`, and the exit status of the compound command is 1 (from `[[`). With `set -e`, this would cause the script to exit!
+
+Oh no! That's a bug. `set -e` will exit if `[[ "$TIMED_OUT" -eq 1 ]]` is false (i.e., TIMED_OUT is 0).
+
+So we must use `if`:
+```bash
+  if [[ "$TIMED_OUT" -eq 1 ]]; then
+    continue
+  fi
+```
+
+Similarly for `(( ... )) && break`: if the arithmetic evaluates to 0 (false), `(( ))` returns 1, and with `set -e`, the script would exit. So we need `if (( ... )); then break; fi`.
+
+Let's fix those.
+
+Also, `kill -0 "$pid" 2>/dev/null` in the while condition: if it fails (process gone), the while loop exits, which is fine.
+
+So corrected:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+  printf 'Usage: %s <timeout-seconds> <command> [args...]\n' "$0" >&2
+  exit 2
+fi
+
+timeout_seconds=$1
+shift
+cmd=("$@")
+
+if [[ ! "$timeout_seconds" =~ ^[0-9]+$ ]]; then
+  printf 'Timeout must be a non-negative integer\n' >&2
+  exit 2
+fi
+
+TIMED_OUT=0
+
+run_attempt() {
+  local out err pid start seen code
+  out=$(mktemp)
+  err=$(mktemp)
+
+  set -m
+  "${cmd[@]}" > >(tee "$out") 2> >(tee "$err" >&2) &
+  pid=$!
+  set +m
+
+  start=$SECONDS
+  seen=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ -s "$out" || -s "$err" ]]; then
+      seen=1
+      break
+    fi
+    if (( SECONDS - start >= timeout_seconds )); then
+      break
+    fi
+    sleep 1
+  done
+
+  if (( seen == 0 )) && kill -0 "$pid" 2>/dev/null; then
+    TIMED_OUT=1
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    rm -f "$out" "$err"
+    return 0
+  fi
+
+  if wait "$pid"; then
+    code=0
+  else
+    code=$?
+  fi
+  rm -f "$out" "$err"
+  return "$code"
+}
+
+while true; do
+  TIMED_OUT=0
+  if run_attempt; then
+    rc=0
+  else
+    rc=$?
+  fi
+
+  if [[ "$TIMED_OUT" -eq 1 ]]; then
+    continue
+  fi
+
+  exit "$rc"
+done
+```
+
+Now, `if (( seen == 0 )) && kill -0 "$pid" 2>/dev/null; then` - if `seen == 0` is true (0), `(( ))` returns 0? No: `(( seen == 0 ))` evaluates to 0 (true) if seen is 0, and returns exit code 0. If seen is not 0, it returns 1. But it's inside `if`, so `set -e` doesn't trigger. Good.
+
+Similarly, `if (( SECONDS - start >= timeout_seconds )); then` is fine.
+
+Now, check `wait "$pid" 2>/dev/null || true` - if wait fails, we ignore. Good.
+
+One more thing: `mktemp` might fail if no temp dir, but we assume it works.
+
+Also, `tee "$err" >&2` - the `>&2` might be flagged by shellcheck as "SC2069: To avoid spawning a separate process, use redirection >&2" but that's what we're doing. It's fine.
+
+Actually, `tee "$err" >&2` means: run tee with arg `$err`, and redirect its stdout to fd 2. Shellcheck might suggest `tee "$err" 1>&2` but `>&2` is equivalent.
+
+Now, does this script pass shellcheck? Let's simulate:
+
+- SC2086: Double quote to prevent globbing. We have `"$0"`, `"$1"`, `"$@"`, `"${cmd[@]}"`, `"$out"`, `"$err"`, `"$pid"`, etc. All quoted.
+- SC2034: Unused variables? `TIMED_OUT` is used. `rc` is used. `code` is local and used.
+- SC2312: "This expression is in a subshell" - no.
+- SC2317: "run_attempt was not called" - it is called.
+- SC2069: `kill -0` is fine.
+- SC2015: We used `if` instead of `&&`.
+- SC2148: Missing shebang? We have it.
+- SC2154: Variables used but not assigned? `SECONDS` is a bash special variable, fine. `$?` is special.
+- SC2034: `local` variables are all used? `start` is used, `seen` is used, `code` is used, `pid` is used, `out`, `err` are used. Good.
+
+One potential issue: `set -m` and `set +m` might trigger SC??? but I think it's fine.
+
+Also, `while true; do ... done` - shellcheck might suggest `while :; do` but `while true` is fine.
+
+Now, readability: it's fairly readable with function and clear variable names.
+
+But the requirement says "tacit" (concise). This is concise enough.
+
+Let's double-check requirement 3 and 4: print to stdout/stderr everything the command prints. With `> >(tee "$out")`, the command's stdout goes through tee to the script's stdout. Yes. With `2> >(tee "$err" >&2)`, command's stderr goes through tee to script's stderr. Yes.
+
+Requirement 5 and 6: exit codes preserved. Yes, we capture `wait "$pid"` code and exit with it, unless timeout.
+
+Requirement 7: restart if no output within timeout. Yes, we loop.
+
+Requirement 8: at restart, end all subprocesses. We kill the process group with `-$pid`.
+
+Requirement 9: pass signal 15 to all processes... and finish itself afterwards. We use `kill -TERM` (signal 15) to the group, then `wait` for it.
+
+One edge case: what if the command spawns subprocesses that are not in the same process group? With `set -m`, the command is a process group leader, and its children inherit the process group unless they call `setsid`. We assume standard behavior.
+
+Also, we should ensure that `kill -TERM -- "-$pid"` is correct. The `--` prevents interpretation of `-$pid` as an option. Good.
+
+Now, is there any issue with `tee` and process substitution when the command exits? The `tee` processes will exit when the pipe closes (command exits). We don't need to wait for them.
+
+But when we kill the command with SIGTERM, the pipe closes, tee exits. Good.
+
+One final check: `sleep 1` makes the timeout granularity 1 second. If `timeout_seconds` is 0, we check immediately. If it's 5, we might wait up to 6 seconds (5 + sleep). Acceptable.
+
+We could use `read -t 1` for better precision, but `sleep 1` is simpler and portable.
+
+Actually, to be more precise and avoid the extra second, we can calculate the remaining time, but that complicates the code. For "tacit" code, `sleep 1` is fine.
+
+Alternatively, we can use `sleep 0.1` for finer granularity, but not all `sleep` support it. However, bash's builtin `sleep`? Bash doesn't have a builtin sleep. So external `sleep` is used. On Linux, GNU sleep supports fractions. On macOS, BSD sleep supports fractions. So `sleep 0.1` is probably safe, but to be 100% portable, `sleep 1` is safer. I'll stick with `sleep 1`.
+
+Wait, shellcheck might complain about `sleep 1` being a "useless sleep" if the loop condition is checked, but it's necessary to avoid busy waiting.
+
+Final script looks good.
+
+One small improvement: use `trap` to clean up temp files on exit, but since we remove them in the function, and the script exits only via `exit "$rc"`, and the function returns before that, the temp files are removed. However, if the script is interrupted (SIGINT), temp files might be left. We could add a trap, but for conciseness, we skip.
+
+Let's write the final answer.[End thinking]
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+  printf 'Usage: %s <timeout-seconds> <command> [args...]\n' "$0" >&2
+  exit 2
+fi
+
+timeout_seconds=$1
+shift
+cmd=("$@")
+
+if [[ ! "$timeout_seconds" =~ ^[0-9]+$ ]]; then
+  printf 'Timeout must be a non-negative integer\n' >&2
+  exit 2
+fi
+
+TIMED_OUT=0
+
+run_attempt() {
+  local out err pid start seen code
+  out=$(mktemp)
+  err=$(mktemp)
+
+  # Run the command in its own process group so we can signal the whole tree
+  set -m
+  "${cmd[@]}" > >(tee "$out") 2> >(tee "$err" >&2) &
+  pid=$!
+  set +m
+
+  start=$SECONDS
+  seen=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ -s "$out" || -s "$err" ]]; then
+      seen=1
+      break
+    fi
+    if (( SECONDS - start >= timeout_seconds )); then
+      break
+    fi
+    sleep 1
+  done
+
+  # No output and still running after the timeout: terminate the group with SIGTERM
+  if (( seen == 0 )) && kill -0 "$pid" 2>/dev/null; then
+    TIMED_OUT=1
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    rm -f "$out" "$err"
+    return 0
+  fi
+
+  # Output was seen or the command already finished: wait and preserve the exit code
+  if wait "$pid"; then
+    code=0
+  else
+    code=$?
+  fi
+  rm -f "$out" "$err"
+  return "$code"
+}
+
+while true; do
+  TIMED_OUT=0
+  if run_attempt; then
+    rc=0
+  else
+    rc=$?
+  fi
+
+  if [[ "$TIMED_OUT" -eq 1 ]]; then
+    continue
+  fi
+
+  exit "$rc"
+done
+```
+
