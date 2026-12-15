@@ -35,6 +35,8 @@ record Con where
   args : List Arg
   type : TTImp
 
+%name Con con
+
 export %hint
 countShow : Show Count
 countShow = %runElab derive
@@ -79,6 +81,8 @@ record TypeInfo where
   args : List Arg
   cons : List Con
 
+%name TypeInfo ti
+
 export
 LogPosition TypeInfo where
   logPosition = show . name
@@ -95,7 +99,7 @@ getInfo' : Elaboration m => Name -> m TypeInfo
 getInfo' n = do
   (n',tt)        <- lookupName n
   let (args,IType _) = unPi $ cleanupNamedHoles tt
-    | (_,_) => fail "Type declaration does not end in IType"
+    | (_,_) => fail "Name `\{show n'}` does not seem to be a type constructor"
   conNames       <- getCons n'
   cons           <- traverse getCon conNames
   pure (MkTypeInfo n' args cons)

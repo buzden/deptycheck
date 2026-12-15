@@ -8,4 +8,5 @@ main = goldenRunner $
   , "Getting argument dependencies" `atDir` "arg-deps"
   , "Analysing involved types"      `atDir` "involved-types"
   , "Compiler-driven unification"   `atDir` "unify-with-compiler"
+  , "Discriminators derivation"     `atDir` "discriminators"
   ]

@@ -123,6 +123,14 @@ appArg (MkArg {piInfo=ImplicitArg, name, _})   expr = NamedApp (stname name) exp
 appArg (MkArg {piInfo=DefImplicit _, name, _}) expr = NamedApp (stname name) expr
 appArg (MkArg {piInfo=AutoImplicit, _})        expr = AutoApp expr
 
+-- A bit cheaty function when args are non-named
+public export
+autoAppArg : (arg : Arg) -> AnyApp
+autoAppArg (MkArg {piInfo=ExplicitArg, name, _})   = PosApp $ var $ stname name
+autoAppArg (MkArg {piInfo=ImplicitArg, name, _})   = NamedApp (stname name) $ var $ stname name
+autoAppArg (MkArg {piInfo=DefImplicit _, name, _}) = NamedApp (stname name) $ var $ stname name
+autoAppArg (MkArg {piInfo=AutoImplicit, name, _})  = AutoApp $ var $ stname name
+
 public export
 getExpr : AnyApp -> TTImp
 getExpr $ PosApp e     = e
