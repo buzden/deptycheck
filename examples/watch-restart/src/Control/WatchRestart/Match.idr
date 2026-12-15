@@ -6,59 +6,40 @@ import Data.Fin
 import Data.Fuel
 import Data.List
 
+import Deriving.Data.Discriminators
+
 import Test.DepTyCheck.Gen
 
 %default total
+%language ElabReflection
 
 -----------------------------
 --- Behaviour recognition ---
 -----------------------------
 
-public export
-data IsStdOut : P tl -> String -> P tl -> Type where
-  ItIsStdOut : IsStdOut (StdOut s cont) s cont
-
-public export
-data IsStdErr : P tl -> String -> P tl -> Type where
-  ItIsStdErr : IsStdErr (StdErr s cont) s cont
-
-public export
-data IsSleep : P tl -> Nat -> P tl -> Type where
-  ItIsSleep : IsSleep (Sleep t cont) t cont
-
-public export
-data IsIfRand : P tl -> (t, e : P False) -> P tl -> Type where
-  ItIsIfRand : IsIfRand (IfRand t e cont) t e cont
-
-public export
-data IsFork : P tl -> P True -> P tl -> Type where
-  ItIsFork : IsFork (Fork x cont) x cont
-
-public export
-data IsExit : P tl -> Maybe ExitCode -> Type where
-  ItIsExit : IsExit (Exit ec) ec
+%runElab deriveDiscriminators `{P}
 
 public export
 data Matches : (stdout, stderr : List String) -> List (P True) -> Type where
 
-  StdOutHere : (idx : _) -> InBounds idx ps -> IsStdOut (index idx ps) s cont ->
+  StdOutHere : (idx : _) -> InBounds idx ps -> IsStdOut' s cont (index idx ps) ->
                Matches stdout stderr (replaceAt idx cont ps) -> Matches (s::stdout) stderr ps
 
-  StdErrHere : (idx : _) -> InBounds idx ps -> IsStdErr (index idx ps) s cont ->
+  StdErrHere : (idx : _) -> InBounds idx ps -> IsStdErr' s cont (index idx ps) ->
                Matches stdout stderr (replaceAt idx cont ps) -> Matches stdout (s::stderr) ps
 
-  SleepHere : (idx : _) -> InBounds idx ps -> IsSleep (index idx ps) _ cont ->
+  SleepHere : (idx : _) -> InBounds idx ps -> IsSleep' _ cont (index idx ps) ->
               Matches stdout stderr (replaceAt idx cont ps) -> Matches stdout stderr ps
 
-  ForkHere : (idx : _) -> InBounds idx ps -> IsFork (index idx ps) l r ->
+  ForkHere : (idx : _) -> InBounds idx ps -> IsFork' l r (index idx ps) ->
              Matches stdout stderr (l::r::deleteAt idx ps) -> Matches stdout stderr ps
 
-  IfRandTrue : (idx : _) -> InBounds idx ps -> IsIfRand (index idx ps) t _ cont ->
+  IfRandTrue : (idx : _) -> InBounds idx ps -> IsIfRand' t _ cont (index idx ps) ->
                Matches stdout stderr (replaceAt idx (t `concat` cont) ps) -> Matches stdout stderr ps
-  IfRandFalse : (idx : _) -> InBounds idx ps -> IsIfRand (index idx ps) _ e cont ->
+  IfRandFalse : (idx : _) -> InBounds idx ps -> IsIfRand' _ e cont (index idx ps) ->
                 Matches stdout stderr (replaceAt idx (e `concat` cont) ps) -> Matches stdout stderr ps
 
-  Exits : (idx : _) -> InBounds idx ps -> IsExit (index idx ps) _ ->
+  Exits : (idx : _) -> InBounds idx ps -> IsExit (index idx ps) ->
           Matches stdout stderr (deleteAt idx ps) -> Matches stdout stderr ps
 
   Empty : Matches [] [] []
