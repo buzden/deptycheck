@@ -2,6 +2,7 @@ module Control.WatchRestart
 
 import public Control.WatchRestart.Match.Derive
 import public Control.WatchRestart.Prog.Derive
+import public Control.WatchRestart.Restart.Derive
 
 import public Test.DepTyCheck.Gen
 
