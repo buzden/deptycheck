@@ -6,17 +6,53 @@ import public Control.WatchRestart.Prog
 import public Data.Fin
 import public Data.Fin.Minus
 import public Data.List
+import public Data.List1
 
 import Deriving.DepTyCheck.Gen
 
 %default total
+
+------------------------
+--- Data.List1 utils ---
+------------------------
+
+namespace List
+
+  public export
+  replaceAt' : (idx : Nat) -> (replacement : List a) -> (xs : List a) -> {auto 0 ok : InBounds idx xs} -> List a
+  replaceAt' Z     replacement (_::xs)              = replacement ++ xs
+  replaceAt' (S k) replacement (x::xs) @{InLater _} = x :: replaceAt' k replacement xs
+
+namespace List1
+  public export
+  data InBounds : (k : Nat) -> (xs : List1 a) -> Type where
+    InHead : InBounds Z xs
+    InTail : InBounds n xs -> InBounds (S n) (x:::xs)
+
+  public export
+  index : (n : Nat) -> (xs : List1 a) -> {auto 0 ok : InBounds n xs} -> a
+  index Z     (x:::xs)             = x
+  index (S k) (x:::xs) @{InTail _} = index k xs
+
+  public export
+  replaceAt : (idx : Nat) -> a -> (xs : List1 a) -> {auto 0 ok : InBounds idx xs} -> List1 a
+  replaceAt 0     y (_:::xs)             = y ::: xs
+  replaceAt (S k) y (x:::xs) @{InTail _} = x ::: replaceAt k y xs
+
+  public export
+  replaceAt' : (idx : Nat) -> (replacement : List1 a) -> (xs : List1 a) -> {auto 0 ok : InBounds idx xs} -> List1 a
+  replaceAt' 0     ys (_:::xs)             = ys `appendl` xs
+  replaceAt' (S k) ys (x:::xs) @{InTail _} = x ::: replaceAt' k (forget ys) xs
 
 -----------------------------
 --- Behaviour recognition ---
 -----------------------------
 
 public export
-data MatchesR : (controlledRestarts : Nat) -> (secOrig, secCurr : Nat) -> (stdout, stderr : List String) -> (pOrig, pCurr : List $ P True) -> Type where
+data MatchesR : (controlledRestarts : Nat) ->
+                (secOrig, secCurr : Nat) ->
+                (stdout, stderr : List String) ->
+                (pOrig, pCurr : List1 $ P True) -> Type where
 
   StdOutHere : (idx : _) -> InBounds idx ps -> (discr : IsStdOut' s cont $ index idx ps) ->
                MatchesR cr secOrig secCurr stdout stderr po (replaceAt idx cont ps) -> MatchesR cr secOrig secCurr (s::stdout) stderr po ps
@@ -35,17 +71,17 @@ data MatchesR : (controlledRestarts : Nat) -> (secOrig, secCurr : Nat) -> (stdou
   UncontrolledRestarts : MatchesR Z _ _ _ _ _ _
 
   ForkHere : (idx : _) -> InBounds idx ps -> (discr : IsFork' l r $ index idx ps) ->
-             MatchesR cr secOrig secCurr stdout stderr po (l::r::deleteAt idx ps) -> MatchesR cr secOrig secCurr stdout stderr po ps
+             MatchesR cr secOrig secCurr stdout stderr po (replaceAt' idx (r ::: [l]) ps) -> MatchesR cr secOrig secCurr stdout stderr po ps
 
   IfRandTrue : (idx : _) -> InBounds idx ps -> (discr : IsIfRand' t _ cont $ index idx ps) ->
                MatchesR cr secOrig secCurr stdout stderr po (replaceAt idx (t `concat` cont) ps) -> MatchesR cr secOrig secCurr stdout stderr po ps
   IfRandFalse : (idx : _) -> InBounds idx ps -> (discr : IsIfRand' _ e cont $ index idx ps) ->
                 MatchesR cr secOrig secCurr stdout stderr po (replaceAt idx (e `concat` cont) ps) -> MatchesR cr secOrig secCurr stdout stderr po ps
 
-  Exits : (idx : _) -> InBounds idx ps -> (discr : IsExit $ index idx ps) ->
-          MatchesR cr secOrig secCurr stdout stderr po (deleteAt idx ps) -> MatchesR cr secOrig secCurr stdout stderr po ps
+  ExitFork : (idx : _) -> InBounds idx ps -> (discr : IsExit $ index idx ps) ->
+             MatchesR cr secOrig secCurr stdout stderr po (p ::: deleteAt idx ps) -> MatchesR cr secOrig secCurr stdout stderr po (p:::ps)
 
-  Empty : MatchesR _ _ _ [] [] _ []
+  ExitMain : MatchesR _ _ _ [] [] _ (Exit _ ::: ps)
 
 public export
 GenOrderTuning "Restart.StdOutHere".dataCon where
@@ -83,7 +119,7 @@ GenOrderTuning "Restart.IfRandFalse".dataCon where
   deriveFirst _ _ = [`{discr}]
 
 public export
-GenOrderTuning "Restart.Exits".dataCon where
+GenOrderTuning "Restart.ExitFork".dataCon where
   isConstructor = itIsConstructor
   deriveFirst _ _ = [`{discr}]
 

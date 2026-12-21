@@ -25,4 +25,4 @@ main = do
     -- Notice that all forks are stopped as soon as the main thread exits. This may be not the best behaviour.
     ("timeout -k 1 \{show $ timeout * lookedRepeats + 2} unshare --user --map-root-user --pid --fork --kill-child ./wa-re-google \{show timeout} " ++)
     (genP genF True)
-    (\stdout, stderr, p => genR restartF lookedRepeats timeout stdout stderr [p])
+    (\stdout, stderr, p => genR restartF lookedRepeats timeout stdout stderr $ p ::: [])
