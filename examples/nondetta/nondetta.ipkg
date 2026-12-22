@@ -1,0 +1,18 @@
+package nondetta
+
+version = 0.1
+
+authors = "Denis Buzdalov"
+
+sourcedir = "src"
+builddir = ".build"
+
+depends = deptycheck
+        , fin-lizzie
+        , prettier
+
+modules = Nondetta
+        , Nondetta.Match
+        , Nondetta.Match.Derive
+        , Nondetta.Prog
+        , Nondetta.Prog.Derive

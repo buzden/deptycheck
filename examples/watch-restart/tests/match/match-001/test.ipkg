@@ -1,6 +1,0 @@
-package test
-
-depends = tests-common
-        , watch-restart
-
-modules = Test

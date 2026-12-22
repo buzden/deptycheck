@@ -43,11 +43,6 @@ indent_style = unset
 trim_trailing_whitespace = false
 max_line_length = off
 
-[**/raw/**]
-indent_style = unset
-trim_trailing_whitespace = false
-max_line_length = off
-
 [.clean-names]
 max_line_length = off
 

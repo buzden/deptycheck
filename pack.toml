@@ -82,10 +82,10 @@ path = "examples/sorted-tree-indexed"
 ipkg = "sorted-tree-indexed.ipkg"
 test = "tests/tests.ipkg"
 
-[custom.all.watch-restart]
+[custom.all.nondetta]
 type = "local"
-path = "examples/watch-restart"
-ipkg = "watch-restart.ipkg"
+path = "examples/nondetta"
+ipkg = "nondetta.ipkg"
 test = "tests/tests.ipkg"
 
 [custom.all.pil-reg]

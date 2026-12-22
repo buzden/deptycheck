@@ -1,0 +1,8 @@
+package tests-common
+
+builddir = ".build"
+
+depends = nondetta
+
+modules = System.Run2
+        , Test.Common

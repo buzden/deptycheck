@@ -1,0 +1,6 @@
+package test
+
+depends = tests-common
+        , nondetta
+
+modules = Test
