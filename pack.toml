@@ -82,6 +82,12 @@ path = "examples/sorted-tree-indexed"
 ipkg = "sorted-tree-indexed.ipkg"
 test = "tests/tests.ipkg"
 
+[custom.all.nondetta]
+type = "local"
+path = "examples/nondetta"
+ipkg = "nondetta.ipkg"
+test = "tests/tests.ipkg"
+
 [custom.all.pil-reg]
 type = "local"
 path = "examples/pil-reg"

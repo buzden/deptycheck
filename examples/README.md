@@ -25,6 +25,7 @@ The examples are the following:
   - naive possibly empty [sorted binary trees](sorted-tree-naive/) of natural numbers, implemented as if without dependent types
     with added limitations on sortedness
   - [indexed non-empty sorted binary trees](sorted-tree-indexed/) of natural numbers, with type indices for value bounds
+- [N for Nondetta](nondetta/), very non-deterministic bash-scripts with a special matching generator as a test oracle
 - primitive imperative languages
   - [`pil-reg`](pil-reg/), a primitive imperative language with scoped typed variables and typed registers (hand-written generators)
   - [`pil-fun`](pil-fun/), a primitive statically-typed imperative language with mutable and immutable variables and nested functions
