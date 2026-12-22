@@ -70,17 +70,19 @@ data Gen : Emptiness -> Type -> Type where
 
   Pure  : a -> Gen em a
 
-  Raw   : RawGen a -> Gen em a
-
   OneOf : (gs : GenAlternatives True alem a) ->
           (0 _ : All IsNonEmpty gs) =>
           (0 _ : alem `NoWeaker` em) =>
           Gen em a
 
-  Bind  : (0 _ : biem `NoWeaker` em) =>
-          RawGen c -> (c -> Gen biem a) -> Gen em a
+  BindRaw  : (0 _ : biem `NoWeaker` em) =>
+             RawGen c -> (c -> Gen biem a) -> Gen em a
 
   Labelled : Label -> (g : Gen em a) -> (0 _ : IsNonEmpty g) => Gen em a
+
+%inline
+raw : RawGen a -> Gen em a
+raw g = BindRaw g $ Pure {em}
 
 isEmpty : Gen em a -> Bool
 isEmpty Empty = True
@@ -122,9 +124,8 @@ Gen0 = Gen MaybeEmpty
 %hint
 0 isNonEmptyGen1 : {g : Gen1 a} -> IsNonEmpty g
 isNonEmptyGen1 {g=Pure _}       = Refl
-isNonEmptyGen1 {g=Raw _}        = Refl
 isNonEmptyGen1 {g=OneOf _}      = Refl
-isNonEmptyGen1 {g=Bind _ _}     = Refl
+isNonEmptyGen1 {g=BindRaw _ _}  = Refl
 isNonEmptyGen1 {g=Labelled _ _} = Refl
 
 -----------------------------
@@ -133,7 +134,7 @@ isNonEmptyGen1 {g=Labelled _ _} = Refl
 
 export
 chooseAny : Random a => (0 _ : IfUnsolved ne NonEmpty) => Gen ne a
-chooseAny = Raw $ MkRawGen getRandom
+chooseAny = raw $ MkRawGen getRandom
 
 public export %inline
 chooseAnyOf : (0 a : _) -> Random a => (0 _ : IfUnsolved ne NonEmpty) => Gen ne a
@@ -141,7 +142,7 @@ chooseAnyOf _ = chooseAny
 
 export
 choose : Random a => (0 _ : IfUnsolved ne NonEmpty) => (a, a) -> Gen ne a
-choose bounds = Raw $ MkRawGen $ getRandomR bounds
+choose bounds = raw $ MkRawGen $ getRandomR bounds
 
 export %inline
 empty : Gen0 a
@@ -156,9 +157,8 @@ label l g with (isEmpty g) proof 0 prf
 total
 0 labelNonEmpty : {g : Gen em a} -> IsNonEmpty g => IsNonEmpty $ label l g
 labelNonEmpty {g=Pure _}       = Refl
-labelNonEmpty {g=Raw _}        = Refl
 labelNonEmpty {g=OneOf _}      = Refl
-labelNonEmpty {g=Bind _ _}     = Refl
+labelNonEmpty {g=BindRaw _ _}  = Refl
 labelNonEmpty {g=Labelled _ _} = Refl
 
 ------------------------------------------------
@@ -225,15 +225,13 @@ relax : (0 _ : iem `NoWeaker` em) => Gen iem a -> Gen em a
 
 relax @{nw} Empty           = rewrite maybeEmptyIsMinimal nw in Empty
 relax $ Pure x              = Pure x
-relax $ Raw x               = Raw x
 relax $ OneOf @{ne} @{nw} x = OneOf @{ne} @{transitive' nw %search} x
-relax $ Bind @{nw} x f      = Bind @{transitive' nw %search} x f
+relax $ BindRaw @{nw} x f   = BindRaw @{transitive' nw %search} x f
 relax $ Labelled l x        = Labelled @{relaxNonEmpty} l $ relax x
 
 relaxNonEmpty {g=Pure _}       = Refl
-relaxNonEmpty {g=Raw _}        = Refl
 relaxNonEmpty {g=OneOf _}      = Refl
-relaxNonEmpty {g=Bind _ _}     = Refl
+relaxNonEmpty {g=BindRaw _ _}  = Refl
 relaxNonEmpty {g=Labelled _ _} = Refl
 
 --------------------
@@ -247,9 +245,8 @@ nonEmpty x     = Just x
 0 nonEmptyNonEmpty : {g : Gen em a} -> IsJust (nonEmpty g) =>
                      IsNonEmpty $ fromJust $ nonEmpty g
 nonEmptyNonEmpty {g=Pure _}       = Refl
-nonEmptyNonEmpty {g=Raw _}        = Refl
 nonEmptyNonEmpty {g=OneOf _}      = Refl
-nonEmptyNonEmpty {g=Bind _ _}     = Refl
+nonEmptyNonEmpty {g=BindRaw _ _}  = Refl
 nonEmptyNonEmpty {g=Labelled _ _} = Refl
 
 mapMaybeTaggedLazy : (a -> Maybe b) -> LazyLst ne (tag, Lazy a) -> LazyLst0 (tag, Lazy b)
@@ -310,9 +307,8 @@ export
 allDetermValues : Gen em a -> LazyList a
 allDetermValues Empty          = []
 allDetermValues $ Pure x       = [x]
-allDetermValues $ Raw {}       = [] -- here we take only determinicstic values, no raw gens
 allDetermValues $ OneOf gs     = toLazyList (unGenAlts gs) >>= \(_, g) => allDetermValues $ assert_smaller gs g
-allDetermValues $ Bind {}      = [] -- here we take only determinicstic values, no raw gens
+allDetermValues $ BindRaw {}   = [] -- here we take only determinicstic values, no raw gens
 allDetermValues $ Labelled _ g = allDetermValues g
 
 --- Non-empty generators ---
@@ -320,10 +316,9 @@ allDetermValues $ Labelled _ g = allDetermValues g
 export
 unGen1 : MonadRandom m => (labels : CanManageLabels m) => Gen1 a -> m a
 unGen1 $ Pure x         = pure x
-unGen1 $ Raw sf         = sf.unRawGen
 unGen1 $ OneOf @{_} @{nw} oo with 0 (nonEmptyIsMaximal nw)
   _ | Refl = assert_total unGen1 . force . pickWeighted oo.unGenAlts . finToNat =<< randomFin oo.totalWeight
-unGen1 $ Bind @{nw} x f with 0 (nonEmptyIsMaximal nw)
+unGen1 $ BindRaw @{nw} x f with 0 (nonEmptyIsMaximal nw)
   _ | Refl = x.unRawGen >>= unGen1 . f
 unGen1 $ Labelled l x   = manageLabel l >> unGen1 x
 
@@ -348,9 +343,8 @@ export
 unGen : MonadRandom m => MonadError () m => (labels : CanManageLabels m) => Gen em a -> m a
 unGen $ Empty        = throwError ()
 unGen $ Pure x       = pure x
-unGen $ Raw sf       = sf.unRawGen
 unGen $ OneOf oo     = assert_total unGen . force . pickWeighted oo.unGenAlts . finToNat =<< randomFin oo.totalWeight
-unGen $ Bind x f     = x.unRawGen >>= unGen . f
+unGen $ BindRaw x f  = x.unRawGen >>= unGen . f
 unGen $ Labelled l x = manageLabel l >> unGen x
 
 export %inline
@@ -408,15 +402,13 @@ Functor (Gen em)
 Functor (Gen em) where
   map f $ Empty          = Empty
   map f $ Pure x         = Pure $ f x
-  map f $ Raw sf         = Raw $ f <$> sf
   map f $ OneOf @{ne} oo = OneOf @{allMapOneOf $ \e => mapNonEmpty @{indexAll e ne}} $ mapOneOf oo $ assert_total $ map f
-  map f $ Bind x g       = Bind x $ map f . g
+  map f $ BindRaw x g    = BindRaw x $ map f . g
   map f $ Labelled l x   = Labelled @{mapNonEmpty} l $ map f x
 
 mapNonEmpty {g=Pure _}       = Refl
-mapNonEmpty {g=Raw _}        = Refl
 mapNonEmpty {g=OneOf _}      = Refl
-mapNonEmpty {g=Bind _ _}     = Refl
+mapNonEmpty {g=BindRaw _ _}  = Refl
 mapNonEmpty {g=Labelled _ _} = Refl
 
 private infixl 3 <**>
@@ -431,8 +423,6 @@ g <**> h with (isEmpty g) proof 0 prfLeft | (isEmpty h) proof 0 prfRight
   Pure f <**> g | _ | _ = f <$> relax @{rightNoWeakerMin} g
   g <**> Pure x | _ | _ = relax @{leftNoWeakerMin} g <&> \f => f x
 
-  Raw sfl <**> Raw sfr | _ | _ = Raw $ sfl <*> sfr
-
   Labelled l x <**> y | _     | False = Labelled @{apNonEmpty} l $ x <**> y
   x <**> Labelled l y | False | _     = Labelled @{apNonEmpty} l $ x <**> y
 
@@ -445,51 +435,35 @@ g <**> h with (isEmpty g) proof 0 prfLeft | (isEmpty h) proof 0 prfRight
           @{minNoWeakerRight nw} $
       mapOneOf oo $ \x => assert_total $ g <**> x
 
-  Bind @{nw} x f <**> Raw y | _ | _ =
-    Bind @{minNoWeakerLeft nw}  x $ \c => f c <**> Raw y
-  Raw y <**> Bind @{nw} x f | _ | _ =
-    Bind @{minNoWeakerRight nw} x $ \c => Raw y <**> f c
-
-  Bind @{lnw} x f <**> Bind @{rnw} y g | _ | _ =
-    Bind @{minNoWeaker lnw rnw} [| (x, y) |] $ \(l, r) => f l <**> g r
+  BindRaw @{lnw} x f <**> BindRaw @{rnw} y g | _ | _ =
+    BindRaw @{minNoWeaker lnw rnw} [| (x, y) |] $ \(l, r) => f l <**> g r
 
 apNonEmpty with (isEmpty g) proof 0 prfLeft | (isEmpty h) proof 0 prfRight
   apNonEmpty {g=Empty}        {h}              | True  | _     impossible
   apNonEmpty {g}              {h=Empty}        | _     | True  impossible
 
   apNonEmpty {g=Pure _}       {h=Pure _}       | _     | _     = Refl
-  apNonEmpty {g=Pure _}       {h=Raw _}        | _     | _     = Refl
   apNonEmpty {g=Pure _}       {h=OneOf _}      | _     | _     = Refl
-  apNonEmpty {g=Pure _}       {h=Bind _ _}     | _     | _     = Refl
+  apNonEmpty {g=Pure _}       {h=BindRaw _ _}  | _     | _     = Refl
   apNonEmpty {g=Pure _}       {h=Labelled _ _} | _     | _     = Refl
 
-  apNonEmpty {g=Raw _}        {h=Pure _}       | _     | _     = Refl
   apNonEmpty {g=OneOf _}      {h=Pure _}       | _     | _     = Refl
-  apNonEmpty {g=Bind _ _}     {h=Pure _}       | _     | _     = Refl
+  apNonEmpty {g=BindRaw _ _}  {h=Pure _}       | _     | _     = Refl
   apNonEmpty {g=Labelled _ _} {h=Pure _}       | _     | _     = Refl
 
-  apNonEmpty {g=Raw _}        {h=Raw _}        | _     | _     = Refl
-
-  apNonEmpty {g=Labelled _ _} {h=Raw _}        | _     | False = Refl
   apNonEmpty {g=Labelled _ _} {h=OneOf _}      | _     | False = Refl
-  apNonEmpty {g=Labelled _ _} {h=Bind _ _}     | _     | False = Refl
+  apNonEmpty {g=Labelled _ _} {h=BindRaw _ _}  | _     | False = Refl
   apNonEmpty {g=Labelled _ _} {h=Labelled _ _} | _     | False = Refl
 
-  apNonEmpty {g=Raw _}        {h=Labelled _ _} | False | False = Refl
   apNonEmpty {g=OneOf _}      {h=Labelled _ _} | False | False = Refl
-  apNonEmpty {g=Bind _ _}     {h=Labelled _ _} | False | False = Refl
+  apNonEmpty {g=BindRaw _ _}  {h=Labelled _ _} | False | False = Refl
 
-  apNonEmpty {g=OneOf _}      {h=Raw _}        | False | False = Refl
   apNonEmpty {g=OneOf _}      {h=OneOf _}      | False | False = Refl
-  apNonEmpty {g=OneOf _}      {h=Bind _ _}     | False | False = Refl
+  apNonEmpty {g=OneOf _}      {h=BindRaw _ _}  | False | False = Refl
 
-  apNonEmpty {g=Bind _ _}     {h=OneOf _}      | False | False = Refl
-  apNonEmpty {g=Raw _}        {h=OneOf _}      | False | False = Refl
+  apNonEmpty {g=BindRaw _ _}  {h=OneOf _}      | False | False = Refl
 
-  apNonEmpty {g=Raw _}        {h=Bind _ _}     | _     | False = Refl
-  apNonEmpty {g=Bind _ _}     {h=Raw _}        | _     | False = Refl
-
-  apNonEmpty {g=Bind _ _}     {h=Bind _ _}     | _     | False = Refl
+  apNonEmpty {g=BindRaw _ _}  {h=BindRaw _ _}  | _     | False = Refl
 
 export
 Applicative (Gen em) where
@@ -501,11 +475,10 @@ private infixl 1 >>==
 (>>==) : {rem : _} -> Gen lem a -> (a -> Gen rem b) -> Gen (min lem rem) b
 0 bindNonEmpty : {f : a -> Gen1 b} -> IsNonEmpty g => IsNonEmpty $ g >>== f
 
-Empty          >>== _  = rewrite minMaybeEmptyLeft rem in Empty
-Pure x         >>== nf = relax @{rightNoWeakerMin} $ nf x
-Raw g          >>== nf = Bind @{rightNoWeakerMin} g nf
-Bind @{nw} x f >>== nf = Bind @{minNoWeakerLeft nw} x $ (>>== nf) . f
-Labelled l x   >>== nf = label l $ x >>== nf
+Empty             >>== _  = rewrite minMaybeEmptyLeft rem in Empty
+Pure x            >>== nf = relax @{rightNoWeakerMin} $ nf x
+BindRaw @{nw} x f >>== nf = BindRaw @{minNoWeakerLeft nw} x $ (>>== nf) . f
+Labelled l x      >>== nf = label l $ x >>== nf
 
 (OneOf @{ne} @{nw} (MkGenAlts gs) >>== nf) {rem=NonEmpty} =
   OneOf @{allMapTaggedLazy {f=assert_total (>>== nf)} $ \e => bindNonEmpty @{indexAll e ne}}
@@ -520,8 +493,7 @@ Labelled l x   >>== nf = label l $ x >>== nf
     @{allMapMaybeJustTaggedLazy {f=nonEmpty . assert_total (>>== nf)} $ \_, _ => nonEmptyNonEmpty}
 
 bindNonEmpty {g=Pure _}              = relaxNonEmpty @{isNonEmptyGen1}
-bindNonEmpty {g=Raw _}               = Refl
-bindNonEmpty {g=Bind _ _}            = Refl
+bindNonEmpty {g=BindRaw _ _}         = Refl
 bindNonEmpty {g=Labelled _ _}        = labelNonEmpty @{bindNonEmpty}
 bindNonEmpty {g=OneOf $ MkGenAlts _} = Refl
 
@@ -687,9 +659,8 @@ alternativesOf $ Labelled l x = mapOneOfElem (alternativesOf x) $ \g, e => Label
 alternativesOf g              = [g]
 
 alternativesOfNonEmpty {g=Pure _}        = [Refl]
-alternativesOfNonEmpty {g=Raw _}         = [Refl]
 alternativesOfNonEmpty {g=OneOf @{ne} _} = allMapOneOf $ \e => relaxNonEmpty @{indexAll e ne}
-alternativesOfNonEmpty {g=Bind _ _}      = [Refl]
+alternativesOfNonEmpty {g=BindRaw _ _}   = [Refl]
 alternativesOfNonEmpty {g=Labelled _ _}  = allMapOneOfElem $ \_ => Refl
 
 ||| Any depth alternatives fetching.
@@ -718,9 +689,8 @@ forgetAlternatives $ Labelled l x = Labelled @{forgetAlternativesNonEmpty} l $ f
 forgetAlternatives g              = g
 
 forgetAlternativesNonEmpty {g=Pure _}       = Refl
-forgetAlternativesNonEmpty {g=Raw _}        = Refl
 forgetAlternativesNonEmpty {g=OneOf _}      = Refl
-forgetAlternativesNonEmpty {g=Bind _ _}     = Refl
+forgetAlternativesNonEmpty {g=BindRaw _ _}  = Refl
 forgetAlternativesNonEmpty {g=Labelled _ _} = Refl
 
 ||| Returns generator with internal structure hidden to anything, including combinators,
@@ -738,9 +708,8 @@ forgetAlternativesNonEmpty {g=Labelled _ _} = Refl
 export
 forgetStructure : {em : _} -> Gen em a -> Gen em a
 forgetStructure Empty             = Empty
-forgetStructure g@(Raw _)         = g
-forgetStructure g {em=NonEmpty}   = Raw $ MkRawGen $ unGen1 g
-forgetStructure g {em=MaybeEmpty} = MkRawGen (unGen' g) `Bind` maybe Empty Pure
+forgetStructure g {em=NonEmpty}   = raw $ MkRawGen $ unGen1 g
+forgetStructure g {em=MaybeEmpty} = MkRawGen (unGen' g) `BindRaw` maybe Empty Pure
 
 public export
 processAlternatives : (Gen em a -> Gen em b) -> Gen em a -> GenAlternatives True em b
@@ -894,8 +863,8 @@ export
 variant : {em : _} -> Nat -> Gen em a -> Gen em a
 variant _ Empty               = Empty
 variant Z gen                 = gen
-variant n gen {em=NonEmpty}   = Raw $ MkRawGen $ iterate n independent $ unGen1 gen
-variant n gen {em=MaybeEmpty} = MkRawGen (iterate n independent $ unGen' gen) `Bind` maybe Empty Pure
+variant n gen {em=NonEmpty}   = raw $ MkRawGen $ iterate n independent $ unGen1 gen
+variant n gen {em=MaybeEmpty} = MkRawGen (iterate n independent $ unGen' gen) `BindRaw` maybe Empty Pure
 
 -----------------------------
 --- Particular generators ---
