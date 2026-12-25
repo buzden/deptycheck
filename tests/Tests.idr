@@ -7,6 +7,7 @@ main = goldenRunner $
   [ "The `Gen` monad" `atDir` "lib/gen-monad"
   , "Distribution of generators" `atDir` "lib/distribution"
   , "Model coverage" `atDir` "lib/coverage"
+  , "Generation performance tests" `atDir` "lib/perf"
   , "John Hughes-style tests" `atDir` "lib/john-hughes"
   , "The library documentation" `atDir` "docs"
   , "Derivation utils: canonic signature" `atDir` "derivation/utils/canonicsig"

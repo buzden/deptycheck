@@ -1,0 +1,6 @@
+rm -rf build
+
+flock "$1" pack -q install-deps test.ipkg && \
+pack exec Bench.idr
+
+rm -rf build

@@ -59,57 +59,64 @@ record RawGen a where
   constructor MkRawGen
   unRawGen : forall m. MonadRandom m => CanManageLabels m => m a
 
-export
-data Gen : Emptiness -> Type -> Type
+data Tree : Emptiness -> Type -> Type
 
-0 IsNonEmpty : Gen em a -> Type
+0 IsNonEmpty : Tree em a -> Type
 
 export
 record GenAlternatives (0 mustBeNotEmpty : Bool) (0 em : Emptiness) (a : Type)
 
-0 All : (Gen em a -> Type) -> GenAlternatives ne em a -> Type
+0 All : (Tree em a -> Type) -> GenAlternatives ne em a -> Type
 
-data Gen : Emptiness -> Type -> Type where
+data Tree : Emptiness -> Type -> Type where
 
-  Empty : Gen MaybeEmpty a
+  Empty : Tree MaybeEmpty a
 
-  Pure  : a -> Gen em a
+  Pure  : a -> Tree em a
 
   OneOf : (gs : GenAlternatives True alem a) ->
           (0 _ : All IsNonEmpty gs) =>
           (0 _ : alem `NoWeaker` em) =>
-          Gen em a
+          Tree em a
 
   BindRaw  : (0 _ : biem `NoWeaker` em) =>
-             RawGen c -> (c -> Gen biem a) -> Gen em a
+             RawGen c -> (c -> Tree biem a) -> Tree em a
 
-  Labelled : Label -> (g : Gen em a) -> (0 _ : IsNonEmpty g) => Gen em a
+  Labelled : Label -> (g : Tree em a) -> (0 _ : IsNonEmpty g) => Tree em a
 
 %inline
-raw : RawGen a -> Gen em a
+raw : RawGen a -> Tree em a
 raw g = BindRaw g $ Pure {em}
 
-isEmpty : Gen em a -> Bool
+isEmpty : Tree em a -> Bool
 isEmpty Empty = True
 isEmpty _     = False
 
 %inline
-isNonEmpty : Gen em a -> Bool
+isNonEmpty : Tree em a -> Bool
 isNonEmpty = not . isEmpty
 
 IsNonEmpty g = isEmpty g === False
 
 record GenAlternatives (0 mustBeNotEmpty : Bool) (0 em : Emptiness) (a : Type) where
   constructor MkGenAlts
-  unGenAlts : LazyLst mustBeNotEmpty (Nat1, Lazy (Gen em a))
+  unGenAlts : LazyLst mustBeNotEmpty (Nat1, Lazy (Tree em a))
 
-0 listOfAlts : GenAlternatives ne em a -> LazyLst ne $ Gen em a
+0 listOfAlts : GenAlternatives ne em a -> LazyLst ne $ Tree em a
 listOfAlts $ MkGenAlts gs = unpackTaggedLazy gs
 
 All p = All p . listOfAlts
 
-0 Elem : Gen em a -> GenAlternatives ne em a -> Type
+0 Elem : Tree em a -> GenAlternatives ne em a -> Type
 Elem g = Elem g . listOfAlts
+
+export
+data Gen : Emptiness -> Type -> Type where
+  Ready : Tree em a -> Gen em a
+  Bound : {iem : Emptiness} -> (0 _ : iem `NoWeaker` em) =>
+          Gen iem c -> (c -> Gen iem a) -> Gen em a
+
+toTree : Gen em a -> Tree em a
 
 public export %inline
 Gen1 : Type -> Type
@@ -124,7 +131,7 @@ Gen0 : Type -> Type
 Gen0 = Gen MaybeEmpty
 
 %hint
-0 isNonEmptyGen1 : {g : Gen1 a} -> IsNonEmpty g
+0 isNonEmptyGen1 : {g : Tree NonEmpty a} -> IsNonEmpty g
 isNonEmptyGen1 {g=Pure _}       = Refl
 isNonEmptyGen1 {g=OneOf _}      = Refl
 isNonEmptyGen1 {g=BindRaw _ _}  = Refl
@@ -136,7 +143,7 @@ isNonEmptyGen1 {g=Labelled _ _} = Refl
 
 export
 chooseAny : Random a => (0 _ : IfUnsolved ne NonEmpty) => Gen ne a
-chooseAny = raw $ MkRawGen getRandom
+chooseAny = Ready $ raw $ MkRawGen getRandom
 
 public export %inline
 chooseAnyOf : (0 a : _) -> Random a => (0 _ : IfUnsolved ne NonEmpty) => Gen ne a
@@ -144,24 +151,28 @@ chooseAnyOf _ = chooseAny
 
 export
 choose : Random a => (0 _ : IfUnsolved ne NonEmpty) => (a, a) -> Gen ne a
-choose bounds = raw $ MkRawGen $ getRandomR bounds
+choose bounds = Ready $ raw $ MkRawGen $ getRandomR bounds
 
 export %inline
 empty : Gen0 a
-empty = Empty
+empty = Ready Empty
 
-export
-label : Label -> Gen em a -> Gen em a
-label l g with (isEmpty g) proof 0 prf
-  label _ Empty | True  = Empty
-  label l g     | False = Labelled l g
+labelTree : Label -> Tree em a -> Tree em a
+labelTree l g with (isEmpty g) proof 0 prf
+  labelTree _ Empty | True  = Empty
+  labelTree l g     | False = Labelled l g
 
 total
-0 labelNonEmpty : {g : Gen em a} -> IsNonEmpty g => IsNonEmpty $ label l g
+0 labelNonEmpty : {g : Tree em a} -> IsNonEmpty g => IsNonEmpty $ labelTree l g
 labelNonEmpty {g=Pure _}       = Refl
 labelNonEmpty {g=OneOf _}      = Refl
 labelNonEmpty {g=BindRaw _ _}  = Refl
 labelNonEmpty {g=Labelled _ _} = Refl
+
+export
+label : Label -> Gen em a -> Gen em a
+label l (Ready g) = Ready $ labelTree l g
+label l (Bound g f) = Bound (label l g) f
 
 ------------------------------------------------
 --- Technical stuff for mapping alternatives ---
@@ -170,7 +181,7 @@ labelNonEmpty {g=Labelled _ _} = Refl
 mapTaggedLazy : Functor f => (a -> b) -> f (tag, Lazy a) -> f (tag, Lazy b)
 mapTaggedLazy f = map $ \x => (fst x, wrapLazy f $ snd x)
 
-mapOneOf : GenAlternatives ne iem a -> (Gen iem a -> Gen em b) -> GenAlternatives ne em b
+mapOneOf : GenAlternatives ne iem a -> (Tree iem a -> Tree em b) -> GenAlternatives ne em b
 mapOneOf $ MkGenAlts gs = MkGenAlts . flip mapTaggedLazy gs
 
 0 allMapTaggedLazy : {0 f : a -> b} -> {xs : LazyLst ne (tag, Lazy a)} ->
@@ -178,9 +189,9 @@ mapOneOf $ MkGenAlts gs = MkGenAlts . flip mapTaggedLazy gs
                      All p $ unpackTaggedLazy $ mapTaggedLazy f xs
 allMapTaggedLazy h = allMap $ allMapForall $ \e => h $ elemMap _ e
 
-0 allMapOneOf : {0 f : Gen iem a -> Gen em b} ->
+0 allMapOneOf : {0 f : Tree iem a -> Tree em b} ->
                 {gs : GenAlternatives ne iem a} ->
-                ({x : Gen iem a} -> (0 _ : Elem x gs) -> p $ f x) ->
+                ({x : Tree iem a} -> (0 _ : Elem x gs) -> p $ f x) ->
                 All p $ mapOneOf gs f
 allMapOneOf {gs=MkGenAlts _} = allMapTaggedLazy
 
@@ -194,7 +205,7 @@ mapTaggedLazyElem : (xs : LazyLst ne (tag, Lazy a)) ->
 mapTaggedLazyElem xs f = mapElem xs $ \x, e => (fst x, delay $ f (snd x) $ elemMap _ e)
 
 mapOneOfElem : (gs : GenAlternatives ne iem a) ->
-               ((g : Gen iem a) -> (0 _ : Elem g gs) -> Gen em b) ->
+               ((g : Tree iem a) -> (0 _ : Elem g gs) -> Tree em b) ->
                GenAlternatives ne em b
 mapOneOfElem $ MkGenAlts gs = MkGenAlts . mapTaggedLazyElem gs
 
@@ -212,8 +223,8 @@ allMapElem {xs=x :: xs} h = h Here :: allMapElem (\e => h $ There e)
 allMapTaggedLazyElem h = allMap $ allMapElem $ \e => h $ elemMap _ e
 
 0 allMapOneOfElem : {gs : GenAlternatives ne iem a} ->
-                    {0 f : (g : Gen iem a) -> (0 _ : Elem g gs) -> Gen em b} ->
-                    ({g : Gen iem a} -> (0 e : Elem g gs) -> p $ f g e) ->
+                    {0 f : (g : Tree iem a) -> (0 _ : Elem g gs) -> Tree em b} ->
+                    ({g : Tree iem a} -> (0 e : Elem g gs) -> p $ f g e) ->
                     All p $ mapOneOfElem gs f
 allMapOneOfElem {gs=MkGenAlts _} = allMapTaggedLazyElem
 
@@ -221,30 +232,34 @@ allMapOneOfElem {gs=MkGenAlts _} = allMapTaggedLazyElem
 --- Emptiness tweakenings ---
 -----------------------------
 
-export
-relax : (0 _ : iem `NoWeaker` em) => Gen iem a -> Gen em a
-0 relaxNonEmpty : {g : Gen iem a} -> IsNonEmpty g => IsNonEmpty $ relax @{nw} g
+relaxTree : (0 _ : iem `NoWeaker` em) => Tree iem a -> Tree em a
+0 relaxNonEmpty : {g : Tree iem a} -> IsNonEmpty g => IsNonEmpty $ relaxTree @{nw} g
 
-relax @{nw} Empty           = rewrite maybeEmptyIsMinimal nw in Empty
-relax $ Pure x              = Pure x
-relax $ OneOf @{ne} @{nw} x = OneOf @{ne} @{transitive' nw %search} x
-relax $ BindRaw @{nw} x f   = BindRaw @{transitive' nw %search} x f
-relax $ Labelled l x        = Labelled @{relaxNonEmpty} l $ relax x
+relaxTree @{nw} Empty           = rewrite maybeEmptyIsMinimal nw in Empty
+relaxTree $ Pure x              = Pure x
+relaxTree $ OneOf @{ne} @{nw} x = OneOf @{ne} @{transitive' nw %search} x
+relaxTree $ BindRaw @{nw} x f   = BindRaw @{transitive' nw %search} x f
+relaxTree $ Labelled l x        = Labelled @{relaxNonEmpty} l $ relaxTree x
 
 relaxNonEmpty {g=Pure _}       = Refl
 relaxNonEmpty {g=OneOf _}      = Refl
 relaxNonEmpty {g=BindRaw _ _}  = Refl
 relaxNonEmpty {g=Labelled _ _} = Refl
 
+export
+relax : (0 _ : iem `NoWeaker` em) => Gen iem a -> Gen em a
+relax (Ready g) = Ready $ relaxTree g
+relax (Bound @{nw} g f) = Bound @{transitive' nw %search} g f
+
 --------------------
 --- More utility ---
 --------------------
 
-nonEmpty : Gen em a -> Maybe $ Gen em a
+nonEmpty : Tree em a -> Maybe $ Tree em a
 nonEmpty Empty = Nothing
 nonEmpty x     = Just x
 
-0 nonEmptyNonEmpty : {g : Gen em a} -> IsJust (nonEmpty g) =>
+0 nonEmptyNonEmpty : {g : Tree em a} -> IsJust (nonEmpty g) =>
                      IsNonEmpty $ fromJust $ nonEmpty g
 nonEmptyNonEmpty {g=Pure _}       = Refl
 nonEmptyNonEmpty {g=OneOf _}      = Refl
@@ -283,17 +298,17 @@ namespace OneOf
   altsNonEmptyTrue {em=NonEmpty}   = NT
   altsNonEmptyTrue {em=MaybeEmpty} = Sx
 
-mkOneOfMaybeEmpty : (xs : LazyLst altsNe (Nat1, Lazy (Gen alem a))) ->
+mkOneOfMaybeEmpty : (xs : LazyLst altsNe (Nat1, Lazy (Tree alem a))) ->
                     (0 _ : All IsNonEmpty $ unpackTaggedLazy xs) =>
-                    Gen0 a
+                    Tree MaybeEmpty a
 mkOneOfMaybeEmpty []                  = Empty
 mkOneOfMaybeEmpty (x :: xs) @{_ :: _} = OneOf $ MkGenAlts $ x :: xs
 
 mkOneOf : {em : _} ->
           (0 _ : alem `NoWeaker` em) =>
           (0 _ : AltsNonEmpty altsNe em) =>
-          LazyLst altsNe (Nat1, Lazy (Gen alem a)) ->
-          Gen em a
+          LazyLst altsNe (Nat1, Lazy (Tree alem a)) ->
+          Tree em a
 mkOneOf {em=NonEmpty} @{nw} @{NT} xs with 0 (nonEmptyIsMaximal nw)
   _ | Refl = OneOf @{allTrue isNonEmptyGen1} $ MkGenAlts xs
 mkOneOf {em=MaybeEmpty} xs =
@@ -304,14 +319,17 @@ mkOneOf {em=MaybeEmpty} xs =
 --- Running generators ---
 --------------------------
 
+treeValues : Tree em a -> LazyList a
+treeValues Empty          = []
+treeValues $ Pure x       = [x]
+treeValues $ OneOf gs     = toLazyList (unGenAlts gs) >>= \(_, g) => treeValues $ assert_smaller gs g
+treeValues $ BindRaw {}   = []
+treeValues $ Labelled _ g = treeValues g
+
 ||| Returns a lazy list of all values that this generator can generate, except for those values which use raw generators, like `choose` or `chooseAny`.
 export
 allDetermValues : Gen em a -> LazyList a
-allDetermValues Empty          = []
-allDetermValues $ Pure x       = [x]
-allDetermValues $ OneOf gs     = toLazyList (unGenAlts gs) >>= \(_, g) => allDetermValues $ assert_smaller gs g
-allDetermValues $ BindRaw {}   = [] -- here we take only determinicstic values, no raw gens
-allDetermValues $ Labelled _ g = allDetermValues g
+allDetermValues = treeValues . toTree
 
 --- Balancing choices ---
 
@@ -350,21 +368,26 @@ select (Fork _ l r) i = do
   let n = (weight l).asNat
   if i < n then select l i else select r (i `minus` n)
 
-draw : MonadRandom m => GenAlternatives True em a -> m (Gen em a)
+draw : MonadRandom m => GenAlternatives True em a -> m (Tree em a)
 draw oo = do
   let tree = indexChoices oo.unGenAlts
   force . select tree . finToNat <$> randomFin (weight tree)
 
 --- Non-empty generators ---
 
+runTree1 : MonadRandom m => (labels : CanManageLabels m) => Tree NonEmpty a -> m a
+runTree1 $ Pure x         = pure x
+runTree1 $ OneOf @{_} @{nw} oo with 0 (nonEmptyIsMaximal nw)
+  _ | Refl = assert_total runTree1 =<< draw oo
+runTree1 $ BindRaw @{nw} x f with 0 (nonEmptyIsMaximal nw)
+  _ | Refl = x.unRawGen >>= runTree1 . f
+runTree1 $ Labelled l x   = manageLabel l >> runTree1 x
+
 export
 unGen1 : MonadRandom m => (labels : CanManageLabels m) => Gen1 a -> m a
-unGen1 $ Pure x         = pure x
-unGen1 $ OneOf @{_} @{nw} oo with 0 (nonEmptyIsMaximal nw)
-  _ | Refl = assert_total unGen1 =<< draw oo
-unGen1 $ BindRaw @{nw} x f with 0 (nonEmptyIsMaximal nw)
-  _ | Refl = x.unRawGen >>= unGen1 . f
-unGen1 $ Labelled l x   = manageLabel l >> unGen1 x
+unGen1 (Ready g) = runTree1 g
+unGen1 (Bound @{nw} g f) with 0 (nonEmptyIsMaximal nw)
+  _ | Refl = unGen1 g >>= unGen1 . f
 
 export
 unGenAll' : RandomGen g => (seed : g) -> Gen1 a -> Stream (g, a)
@@ -381,13 +404,74 @@ pick1 gen = initSeed <&> \s => evalRandom s $ unGen1 gen
 
 --- Possibly empty generators ---
 
+runTree : MonadRandom m => MonadError () m => (labels : CanManageLabels m) => Tree em a -> m a
+runTree $ Empty        = throwError ()
+runTree $ Pure x       = pure x
+runTree $ OneOf oo     = assert_total runTree =<< draw oo
+runTree $ BindRaw x f  = x.unRawGen >>= runTree . f
+runTree $ Labelled l x = manageLabel l >> runTree x
+
+-- When a suspended branch proves empty, remove its whole weight interval.
+-- Drawing again preserves the relative weights of the remaining branches.
+-- A rejected branch can consume random draws, but must not emit labels.
+removeChoice : Choices a -> Nat -> Maybe (Choices a)
+removeChoice (Leaf _ _) _ = Nothing
+removeChoice (Fork _ l r) i = do
+  let n = (weight l).asNat
+  if i < n
+    then Just $ maybe r (flip joinChoices r) $ removeChoice l i
+    else Just $ maybe l (joinChoices l) $ removeChoice r (minus i n)
+
+-- A search can fail structurally, before committing to a raw generator.
+-- Once committed, any failure of the action must propagate to the caller.
+0 Search : (Type -> Type) -> Type -> Type
+Search m a = m (Maybe (m a))
+
+sample : MonadRandom m => Choices (Lazy (Search m a)) -> Search m a
+sample tree = do
+  i <- finToNat <$> randomFin (weight tree)
+  Just action <- force (select tree i)
+    | Nothing => case removeChoice tree i of
+        Nothing => pure Nothing
+        -- removeChoice drops one leaf and its parent.
+        Just rest => sample (assert_smaller tree rest)
+  pure $ Just action
+
+finish : MonadError () m => Search m a -> m a
+finish search = search >>= maybe (throwError ()) id
+
+0 Plan : (Type -> Type) -> Type -> Type
+Plan m a = Tree MaybeEmpty (Lazy (Search m a))
+
+-- A pure leaf can suspend the rest of the computation. A raw draw commits
+-- to the selected branch even if its continuation subsequently fails.
+searchTree : MonadRandom m => MonadError () m => CanManageLabels m =>
+             Tree em (Lazy (Search m a)) -> Search m a
+searchTree Empty = pure Nothing
+searchTree (Pure action) = force action
+searchTree (OneOf gs) = sample $ indexChoices $ mapTaggedLazy (\g => searchTree $ assert_smaller gs g) gs.unGenAlts
+searchTree (BindRaw x f) = pure $ Just $ x.unRawGen >>= finish . searchTree . f
+searchTree (Labelled l g) = map (map (manageLabel l >>)) $ searchTree g
+
+-- Compose continuations before distributing them over a choice.
+-- Structural queries use force to expose every alternative. Sampling
+-- suspends the left operand of a nested bind, so checking an alternative
+-- for emptiness does not repeatedly build the entire remaining program.
+bindWith : {em : _} -> (0 _ : iem `NoWeaker` em) =>
+           (Lazy (Tree em b) -> Tree em b) ->
+           Gen iem a -> (a -> Tree em b) -> Tree em b
+
 export
 unGen : MonadRandom m => MonadError () m => (labels : CanManageLabels m) => Gen em a -> m a
-unGen $ Empty        = throwError ()
-unGen $ Pure x       = pure x
-unGen $ OneOf oo     = assert_total unGen =<< draw oo
-unGen $ BindRaw x f  = x.unRawGen >>= unGen . f
-unGen $ Labelled l x = manageLabel l >> unGen x
+unGen (Ready g) = runTree g
+unGen (Bound {iem=NonEmpty} g f) = unGen1 g >>= unGen1 . f
+unGen g = finish $ searchTree $ bindWith {em=MaybeEmpty} suspend g done
+  where
+    suspend : Lazy (Plan m a) -> Plan m a
+    suspend = Pure . delay . searchTree . force
+
+    done : a -> Plan m a
+    done = Pure . delay . pure . Just . pure
 
 export %inline
 unGen' : MonadRandom m => (labels : CanManageLabels m) => Gen em a -> m $ Maybe a
@@ -434,12 +518,12 @@ Applicative RawGen where
   pure x = MkRawGen $ pure x
   MkRawGen x <*> MkRawGen y = MkRawGen $ x <*> y
 
---- `Gen` ---
-export
-Functor (Gen em)
-0 mapNonEmpty : {g : Gen iem a} -> IsNonEmpty g => IsNonEmpty $ f <$> g
+--- `Tree` ---
 
-Functor (Gen em) where
+Functor (Tree em)
+0 mapNonEmpty : {g : Tree iem a} -> IsNonEmpty g => IsNonEmpty $ f <$> g
+
+Functor (Tree em) where
   map f $ Empty          = Empty
   map f $ Pure x         = Pure $ f x
   map f $ OneOf @{ne} oo = OneOf @{allMapOneOf $ \e => mapNonEmpty @{indexAll e ne}} $ mapOneOf oo $ assert_total $ map f
@@ -453,15 +537,15 @@ mapNonEmpty {g=Labelled _ _} = Refl
 
 private infixl 3 <**>
 
-(<**>) : (g : Gen lem $ a -> b) -> (h : Gen rem a) -> Gen (min lem rem) b
+(<**>) : (g : Tree lem $ a -> b) -> (h : Tree rem a) -> Tree (min lem rem) b
 0 apNonEmpty : {g, h : _} -> IsNonEmpty g => IsNonEmpty h => IsNonEmpty $ g <**> h
 
 g <**> h with (isEmpty g) proof 0 prfLeft | (isEmpty h) proof 0 prfRight
   Empty <**> _ | _ | _ = rewrite minMaybeEmptyLeft rem in Empty
   _ <**> Empty | _ | _ = rewrite minMaybeEmptyRight lem in Empty
 
-  Pure f <**> g | _ | _ = f <$> relax @{rightNoWeakerMin} g
-  g <**> Pure x | _ | _ = relax @{leftNoWeakerMin} g <&> \f => f x
+  Pure f <**> g | _ | _ = f <$> relaxTree @{rightNoWeakerMin} g
+  g <**> Pure x | _ | _ = relaxTree @{leftNoWeakerMin} g <&> \f => f x
 
   Labelled l x <**> y | _     | False = Labelled @{apNonEmpty} l $ x <**> y
   x <**> Labelled l y | False | _     = Labelled @{apNonEmpty} l $ x <**> y
@@ -505,20 +589,19 @@ apNonEmpty with (isEmpty g) proof 0 prfLeft | (isEmpty h) proof 0 prfRight
 
   apNonEmpty {g=BindRaw _ _}  {h=BindRaw _ _}  | _     | False = Refl
 
-export
-Applicative (Gen em) where
+Applicative (Tree em) where
   pure = Pure
   g <*> h = rewrite sym $ minSame em in g <**> h
 
 private infixl 1 >>==
 
-(>>==) : {rem : _} -> Gen lem a -> (a -> Gen rem b) -> Gen (min lem rem) b
-0 bindNonEmpty : {f : a -> Gen1 b} -> IsNonEmpty g => IsNonEmpty $ g >>== f
+(>>==) : {rem : _} -> Tree lem a -> (a -> Tree rem b) -> Tree (min lem rem) b
+0 bindNonEmpty : {f : a -> Tree NonEmpty b} -> IsNonEmpty g => IsNonEmpty $ g >>== f
 
 Empty             >>== _  = rewrite minMaybeEmptyLeft rem in Empty
-Pure x            >>== nf = relax @{rightNoWeakerMin} $ nf x
+Pure x            >>== nf = relaxTree @{rightNoWeakerMin} $ nf x
 BindRaw @{nw} x f >>== nf = BindRaw @{minNoWeakerLeft nw} x $ (>>== nf) . f
-Labelled l x      >>== nf = label l $ x >>== nf
+Labelled l x      >>== nf = labelTree l $ x >>== nf
 
 (OneOf @{ne} @{nw} (MkGenAlts gs) >>== nf) {rem=NonEmpty} =
   OneOf @{allMapTaggedLazy {f=assert_total (>>== nf)} $ \e => bindNonEmpty @{indexAll e ne}}
@@ -537,9 +620,36 @@ bindNonEmpty {g=BindRaw _ _}         = Refl
 bindNonEmpty {g=Labelled _ _}        = labelNonEmpty @{bindNonEmpty}
 bindNonEmpty {g=OneOf $ MkGenAlts _} = Refl
 
+{em : _} -> Monad (Tree em) where
+  g >>= h = rewrite sym $ minSame em in g >>== h
+
+bindWith pause (Ready g) k = relaxTree g >>= k
+bindWith @{nw} pause (Bound @{nw'} g f) k =
+  let 0 prf = transitive' nw' nw
+      resume : Lazy (Tree em b) -> Tree em b
+      resume = case g of
+        Ready _  => force
+        Bound {} => pause
+  in resume $ bindWith @{prf} pause g $ \x => bindWith @{prf} pause (f x) k
+
+toTree (Ready g) = g
+toTree (Bound g f) = relaxTree $ bindWith force g $ toTree . f
+
+--- `Gen` ---
+
+export
+Functor (Gen em) where
+  map f (Ready g) = Ready $ map f g
+  map f (Bound g k) = Bound g $ map f . k
+
+export
+Applicative (Gen em) where
+  pure = Ready . Pure
+  g <*> h = Ready $ toTree g <*> toTree h
+
 export
 {em : _} -> Monad (Gen em) where
-  g >>= h = rewrite sym $ minSame em in g >>== h
+  (>>=) = Bound
 
 -----------------------------------------
 --- Detour: special list of lazy gens ---
@@ -559,7 +669,7 @@ namespace GenAlternatives
          (0 _ : IfUnsolved lem em) =>
          (0 _ : IfUnsolved rem em) =>
          Lazy (Gen lem a) -> Lazy (GenAlternatives e rem a) -> GenAlternatives ne em a
-  x :: xs = MkGenAlts $ (1, relax x) :: mapTaggedLazy relax xs.unGenAlts
+  x :: xs = MkGenAlts $ (1, relaxTree $ toTree x) :: mapTaggedLazy relaxTree xs.unGenAlts
 
   -- This concatenation breaks relative proportions in frequencies of given alternative lists
   public export %inline
@@ -570,7 +680,7 @@ namespace GenAlternatives
          (0 _ : IfUnsolved nel False) =>
          (0 _ : IfUnsolved ner False) =>
          GenAlternatives nel lem a -> Lazy (GenAlternatives ner rem a) -> GenAlternatives (nel || ner) em a
-  xs ++ ys = MkGenAlts $ mapTaggedLazy relax xs.unGenAlts ++ mapTaggedLazy relax ys.unGenAlts
+  xs ++ ys = MkGenAlts $ mapTaggedLazy relaxTree xs.unGenAlts ++ mapTaggedLazy relaxTree ys.unGenAlts
 
   public export %inline
   length : GenAlternatives ne em a -> Nat
@@ -578,11 +688,11 @@ namespace GenAlternatives
 
   export %inline
   processAlternatives : (Gen em a -> Gen em b) -> GenAlternatives ne em a -> GenAlternatives ne em b
-  processAlternatives = flip mapOneOf
+  processAlternatives f = flip mapOneOf (toTree . f . Ready)
 
   export %inline
   processAlternativesMaybe : (Gen em a -> Maybe $ Lazy (Gen em b)) -> GenAlternatives ne em a -> GenAlternatives False em b
-  processAlternativesMaybe f = MkGenAlts . mapMaybe (traverse $ f . force) . unGenAlts
+  processAlternativesMaybe f = MkGenAlts . mapMaybe (traverse $ map (wrapLazy toTree) . f . Ready . force) . unGenAlts
 
   export %inline
   processAlternatives'' : (Gen em a -> GenAlternatives neb em b) -> GenAlternatives nea em a -> GenAlternatives (nea && neb) em b
@@ -592,7 +702,7 @@ namespace GenAlternatives
     mapWeight f = MkGenAlts . map (mapFst f) . unGenAlts
 
     mapGens : GenAlternatives nea em a -> GenAlternatives (nea && neb) em b
-    mapGens xs = MkGenAlts $ xs.unGenAlts `bind` \(w, x) => unGenAlts $ mapWeight (w *) $ f x
+    mapGens xs = MkGenAlts $ xs.unGenAlts `bind` \(w, x) => unGenAlts $ mapWeight (w *) $ f $ Ready x
 
   export %inline
   processAlternatives' : (Gen em a -> GenAlternatives ne em b) -> GenAlternatives ne em a -> GenAlternatives ne em b
@@ -645,7 +755,7 @@ oneOf : {em : _} ->
         (0 _ : IfUnsolved alem em) =>
         (0 _ : IfUnsolved altsNe $ em /= MaybeEmpty) =>
         GenAlternatives altsNe alem a -> Gen em a
-oneOf = mkOneOf . unGenAlts
+oneOf = Ready . mkOneOf . unGenAlts
 
 ||| Choose one of the given generators with probability proportional to the given value, treating all source generators independently.
 |||
@@ -660,7 +770,7 @@ frequency : {em : _} ->
             (0 _ : IfUnsolved alem em) =>
             (0 _ : IfUnsolved altsNe $ em /= MaybeEmpty) =>
             LazyLst altsNe (Nat1, Lazy (Gen alem a)) -> Gen em a
-frequency = oneOf . MkGenAlts
+frequency = oneOf . MkGenAlts . mapTaggedLazy toTree
 
 ||| Choose one of the given values uniformly.
 |||
@@ -681,6 +791,18 @@ elements' xs = elements $ fromList $ toList xs
 --- Analysis of generators ---
 ------------------------------
 
+treeAlternatives : Tree em a -> GenAlternatives True em a
+0 alternativesOfNonEmpty : {g : Tree em a} -> IsNonEmpty g => All IsNonEmpty $ treeAlternatives g
+
+treeAlternatives $ OneOf oo     = mapOneOf oo relaxTree
+treeAlternatives $ Labelled l x = mapOneOfElem (treeAlternatives x) $ \g, e => Labelled l g @{indexAll e alternativesOfNonEmpty}
+treeAlternatives g              = MkGenAlts [(1, g)]
+
+alternativesOfNonEmpty {g=Pure _}        = [Refl]
+alternativesOfNonEmpty {g=OneOf @{ne} _} = allMapOneOf $ \e => relaxNonEmpty @{indexAll e ne}
+alternativesOfNonEmpty {g=BindRaw _ _}   = [Refl]
+alternativesOfNonEmpty {g=Labelled _ _}  = allMapOneOfElem $ \_ => Refl
+
 ||| Shallow alternatives of a generator.
 |||
 ||| If the given generator is made by one of `oneOf`, `frequency` or `elements`,
@@ -692,16 +814,7 @@ elements' xs = elements $ fromList $ toList xs
 ||| `alternativesof $ oneOf gs` must be equivalent to `gs`.
 export
 alternativesOf : Gen em a -> GenAlternatives True em a
-0 alternativesOfNonEmpty : {g : Gen em a} -> IsNonEmpty g => All IsNonEmpty $ alternativesOf g
-
-alternativesOf $ OneOf oo     = mapOneOf oo relax
-alternativesOf $ Labelled l x = mapOneOfElem (alternativesOf x) $ \g, e => Labelled l g @{indexAll e alternativesOfNonEmpty}
-alternativesOf g              = [g]
-
-alternativesOfNonEmpty {g=Pure _}        = [Refl]
-alternativesOfNonEmpty {g=OneOf @{ne} _} = allMapOneOf $ \e => relaxNonEmpty @{indexAll e ne}
-alternativesOfNonEmpty {g=BindRaw _ _}   = [Refl]
-alternativesOfNonEmpty {g=Labelled _ _}  = allMapOneOfElem $ \_ => Refl
+alternativesOf = treeAlternatives . toTree
 
 ||| Any depth alternatives fetching.
 |||
@@ -714,6 +827,18 @@ deepAlternativesOf 0     gen = [ gen ]
 deepAlternativesOf 1     gen = alternativesOf gen
 deepAlternativesOf (S k) gen = processAlternatives' alternativesOf $ deepAlternativesOf k gen
 
+hideAlternatives : Tree em a -> Tree em a
+0 forgetAlternativesNonEmpty : {g : Tree iem a} -> IsNonEmpty g => IsNonEmpty $ hideAlternatives g
+
+hideAlternatives g@(OneOf {})   = Labelled "forgetAlternatives" $ OneOf @{[Refl]} $ MkGenAlts [(1, g)]
+hideAlternatives $ Labelled l x = Labelled @{forgetAlternativesNonEmpty} l $ hideAlternatives x
+hideAlternatives g              = g
+
+forgetAlternativesNonEmpty {g=Pure _}       = Refl
+forgetAlternativesNonEmpty {g=OneOf _}      = Refl
+forgetAlternativesNonEmpty {g=BindRaw _ _}  = Refl
+forgetAlternativesNonEmpty {g=Labelled _ _} = Refl
+
 ||| Returns generator with internal structure hidden for `alternativesOf`,
 ||| except for an empty generator, which would still be returned as an empty generator.
 |||
@@ -722,16 +847,7 @@ deepAlternativesOf (S k) gen = processAlternatives' alternativesOf $ deepAlterna
 ||| Please notice that this function does NOT influence to the result of `deepAlternativesOf`, if depth is increased by 1.
 export
 forgetAlternatives : Gen em a -> Gen em a
-0 forgetAlternativesNonEmpty : {g : Gen iem a} -> IsNonEmpty g => IsNonEmpty $ forgetAlternatives g
-
-forgetAlternatives g@(OneOf {})   = Labelled "forgetAlternatives" $ OneOf @{[Refl]} $ MkGenAlts [(1, g)]
-forgetAlternatives $ Labelled l x = Labelled @{forgetAlternativesNonEmpty} l $ forgetAlternatives x
-forgetAlternatives g              = g
-
-forgetAlternativesNonEmpty {g=Pure _}       = Refl
-forgetAlternativesNonEmpty {g=OneOf _}      = Refl
-forgetAlternativesNonEmpty {g=BindRaw _ _}  = Refl
-forgetAlternativesNonEmpty {g=Labelled _ _} = Refl
+forgetAlternatives = Ready . hideAlternatives . toTree
 
 ||| Returns generator with internal structure hidden to anything, including combinators,
 ||| except for an empty generator, which would still be returned as an empty generator.
@@ -747,9 +863,10 @@ forgetAlternativesNonEmpty {g=Labelled _ _} = Refl
 ||| being applied to the result of this function.
 export
 forgetStructure : {em : _} -> Gen em a -> Gen em a
-forgetStructure Empty             = Empty
-forgetStructure g {em=NonEmpty}   = raw $ MkRawGen $ unGen1 g
-forgetStructure g {em=MaybeEmpty} = MkRawGen (unGen' g) `BindRaw` maybe Empty Pure
+forgetStructure g {em=NonEmpty} = Ready $ raw $ MkRawGen $ unGen1 g
+forgetStructure g {em=MaybeEmpty} = case toTree g of
+  Empty => empty
+  _ => Ready $ MkRawGen (unGen' g) `BindRaw` maybe Empty Pure
 
 public export
 processAlternatives : (Gen em a -> Gen em b) -> Gen em a -> GenAlternatives True em b
@@ -901,10 +1018,11 @@ iterate (S n) f = iterate n f . f
 -- TODO to reimplement `variant` to ensure that preserves the structure as far as it can.
 export
 variant : {em : _} -> Nat -> Gen em a -> Gen em a
-variant _ Empty               = Empty
-variant Z gen                 = gen
-variant n gen {em=NonEmpty}   = raw $ MkRawGen $ iterate n independent $ unGen1 gen
-variant n gen {em=MaybeEmpty} = MkRawGen (iterate n independent $ unGen' gen) `BindRaw` maybe Empty Pure
+variant Z gen = gen
+variant n gen {em=NonEmpty} = Ready $ raw $ MkRawGen $ iterate n independent $ unGen1 gen
+variant n gen {em=MaybeEmpty} = case toTree gen of
+  Empty => empty
+  _ => Ready $ MkRawGen (iterate n independent $ unGen' gen) `BindRaw` maybe Empty Pure
 
 -----------------------------
 --- Particular generators ---
