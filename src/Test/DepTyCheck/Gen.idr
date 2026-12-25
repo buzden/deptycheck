@@ -111,9 +111,6 @@ All p = All p . listOfAlts
 0 Elem : Gen em a -> GenAlternatives ne em a -> Type
 Elem g = Elem g . listOfAlts
 
-(.totalWeight) : GenAlternatives True em a -> Nat1
-(.totalWeight) = foldl1 (+) . map fst . unGenAlts
-
 public export %inline
 Gen1 : Type -> Type
 Gen1 = Gen NonEmpty
@@ -316,13 +313,55 @@ allDetermValues $ OneOf gs     = toLazyList (unGenAlts gs) >>= \(_, g) => allDet
 allDetermValues $ BindRaw {}   = [] -- here we take only determinicstic values, no raw gens
 allDetermValues $ Labelled _ g = allDetermValues g
 
+--- Utilities ---
+
+-- A choice keeps the original order and weight intervals. The payloads
+-- are lazy generators, so indexing a choice need not run its branches.
+data Choices a = Leaf Nat1 a | Fork Nat1 (Choices a) (Choices a)
+
+weight : Choices a -> Nat1
+weight (Leaf w _) = w
+weight (Fork w _ _) = w
+
+joinChoices : Choices a -> Choices a -> Choices a
+joinChoices l r = Fork (weight l + weight r) l r
+
+0 Forest : Type -> Type
+Forest a = (Nat, Choices a, List (Nat, Choices a))
+
+-- Accumulate complete trees as in binary addition, newest first. Each
+-- join removes one tree, for n-1 joins in total and logarithmic height.
+indexChoices : LazyLst1 (Nat1, a) -> Choices a
+indexChoices ((w, x) :: xs) = do
+  let (_, t, ts) = foldl add (0, Leaf w x, []) xs
+  foldl (\r, (_, l) => joinChoices l r) t ts
+  where
+    carry : Nat -> Choices a -> List (Nat, Choices a) -> Forest a
+    carry k r [] = (k, r, [])
+    carry k r ts@((j, l) :: rest) =
+      if k == j then carry (S k) (joinChoices l r) rest else (k, r, ts)
+
+    add : Forest a -> (Nat1, a) -> Forest a
+    add (k, t, ts) (w, x) = carry 0 (Leaf w x) ((k, t) :: ts)
+
+select : Choices a -> Nat -> a
+select (Leaf _ x) _ = x
+select (Fork _ l r) i = do
+  let n = (weight l).asNat
+  if i < n then select l i else select r (i `minus` n)
+
+draw : MonadRandom m => GenAlternatives True em a -> m (Gen em a)
+draw oo = do
+  let tree = indexChoices oo.unGenAlts
+  force . select tree . finToNat <$> randomFin (weight tree)
+
 --- Non-empty generators ---
 
 export
 unGen1 : MonadRandom m => (labels : CanManageLabels m) => Gen1 a -> m a
 unGen1 $ Pure x         = pure x
 unGen1 $ OneOf @{_} @{nw} oo with 0 (nonEmptyIsMaximal nw)
-  _ | Refl = assert_total unGen1 . force . pickWeighted oo.unGenAlts . finToNat =<< randomFin oo.totalWeight
+  _ | Refl = assert_total unGen1 =<< draw oo
 unGen1 $ BindRaw @{nw} x f with 0 (nonEmptyIsMaximal nw)
   _ | Refl = x.unRawGen >>= unGen1 . f
 unGen1 $ Labelled l x   = manageLabel l >> unGen1 x
@@ -346,7 +385,7 @@ export
 unGen : MonadRandom m => MonadError () m => (labels : CanManageLabels m) => Gen em a -> m a
 unGen $ Empty        = throwError ()
 unGen $ Pure x       = pure x
-unGen $ OneOf oo     = assert_total unGen . force . pickWeighted oo.unGenAlts . finToNat =<< randomFin oo.totalWeight
+unGen $ OneOf oo     = assert_total unGen =<< draw oo
 unGen $ BindRaw x f  = x.unRawGen >>= unGen . f
 unGen $ Labelled l x = manageLabel l >> unGen x
 
