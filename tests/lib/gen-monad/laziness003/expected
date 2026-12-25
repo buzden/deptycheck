@@ -6,7 +6,6 @@ pure 7
 pure 7
 pure 7
 pure 7
-pure 7
 pure 5
 - inner actually empty list -
 1st empty
@@ -17,7 +16,6 @@ pure 5
 pure 5
 pure 7
 pure 7
-pure 7
 pure 5
 - inner actually empty list -
 1st empty
@@ -26,12 +24,6 @@ pure 5
 4th empty
 pure 5
 pure 5
-pure 7
-pure 7
-pure 7
-pure 7
-pure 7
-pure 7
 pure 7
 pure 7
 pure 7
@@ -57,8 +49,6 @@ pure 5
 2nd empty
 3rd empty
 4th empty
-pure 7
-pure 7
 pure 7
 pure 7
 pure 7
