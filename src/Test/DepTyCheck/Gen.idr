@@ -46,6 +46,11 @@ wrapMaybeTaggedLazy f = traverse $ map delay . f . force
 0 unpackTaggedLazy : Functor f => f (tag, Lazy a) -> f a
 unpackTaggedLazy = map $ force . snd
 
+allSamples : RandomGen g => g -> Rand a -> Stream (g, a)
+allSamples seed action = do
+  let sv@(next, _) = runRandom seed action
+  sv :: allSamples next action
+
 -------------------------------
 --- Definition of the `Gen` ---
 -------------------------------
@@ -324,9 +329,7 @@ unGen1 $ Labelled l x   = manageLabel l >> unGen1 x
 
 export
 unGenAll' : RandomGen g => (seed : g) -> Gen1 a -> Stream (g, a)
-unGenAll' seed gen = do
-  let sv@(seed, _) = runRandom seed $ unGen1 {m=Rand} gen
-  sv :: unGenAll' seed gen
+unGenAll' seed = allSamples seed . unGen1
 
 export
 unGenAll : RandomGen g => (seed : g) -> Gen1 a -> Stream a
@@ -353,9 +356,7 @@ unGen' = runMaybeT . unGen {m=MaybeT m}
 
 export
 unGenTryAll' : RandomGen g => (seed : g) -> Gen em a -> Stream (g, Maybe a)
-unGenTryAll' seed gen = do
-  let sv@(seed, _) = runRandom seed $ runMaybeT $ unGen {m=MaybeT Rand} gen
-  sv :: unGenTryAll' seed gen
+unGenTryAll' seed = allSamples seed . unGen'
 
 export
 unGenTryAll : RandomGen g => (seed : g) -> Gen em a -> Stream $ Maybe a
