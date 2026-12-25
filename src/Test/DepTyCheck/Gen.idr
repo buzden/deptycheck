@@ -113,6 +113,8 @@ Elem g = Elem g . listOfAlts
 export
 data Gen : Emptiness -> Type -> Type where
   Ready : Tree em a -> Gen em a
+  -- The action samples independent choices, leaving raw draws in the tree.
+  Applied : Tree em a -> RawGen (Tree em a) -> Gen em a
   Bound : {iem : Emptiness} -> (0 _ : iem `NoWeaker` em) =>
           Gen iem c -> (c -> Gen iem a) -> Gen em a
 
@@ -172,6 +174,7 @@ labelNonEmpty {g=Labelled _ _} = Refl
 export
 label : Label -> Gen em a -> Gen em a
 label l (Ready g) = Ready $ labelTree l g
+label l (Applied g act) = Applied (labelTree l g) act
 label l (Bound g f) = Bound (label l g) f
 
 ------------------------------------------------
@@ -249,6 +252,7 @@ relaxNonEmpty {g=Labelled _ _} = Refl
 export
 relax : (0 _ : iem `NoWeaker` em) => Gen iem a -> Gen em a
 relax (Ready g) = Ready $ relaxTree g
+relax (Applied g act) = Applied (relaxTree g) (MkRawGen $ relaxTree <$> act.unRawGen)
 relax (Bound @{nw} g f) = Bound @{transitive' nw %search} g f
 
 --------------------
@@ -373,6 +377,21 @@ draw oo = do
   let tree = indexChoices oo.unGenAlts
   force . select tree . finToNat <$> randomFin (weight tree)
 
+-- Application distributes over choices on either side before combining
+-- raw generators. Stop at that same boundary when sampling each operand.
+sampleChoices : MonadRandom m => CanManageLabels m => Tree em a -> m (Tree em a)
+sampleChoices (OneOf gs) = do
+  g <- draw gs
+  relaxTree <$> sampleChoices (assert_smaller gs g)
+sampleChoices (Labelled l g) = manageLabel l >> sampleChoices g
+sampleChoices g = pure g
+
+-- Leading labels are outside both operands' choices in (<**>).
+-- Emit them once, in tree order, before running the combined action.
+runApplied : MonadRandom m => CanManageLabels m => Tree em a -> RawGen (Tree em a) -> m (Tree em a)
+runApplied (Labelled l g) act = manageLabel l >> runApplied g act
+runApplied _ act = act.unRawGen
+
 --- Non-empty generators ---
 
 runTree1 : MonadRandom m => (labels : CanManageLabels m) => Tree NonEmpty a -> m a
@@ -386,6 +405,7 @@ runTree1 $ Labelled l x   = manageLabel l >> runTree1 x
 export
 unGen1 : MonadRandom m => (labels : CanManageLabels m) => Gen1 a -> m a
 unGen1 (Ready g) = runTree1 g
+unGen1 (Applied g act) = runApplied g act >>= runTree1
 unGen1 (Bound @{nw} g f) with 0 (nonEmptyIsMaximal nw)
   _ | Refl = unGen1 g >>= unGen1 . f
 
@@ -464,6 +484,7 @@ bindWith : {em : _} -> (0 _ : iem `NoWeaker` em) =>
 export
 unGen : MonadRandom m => MonadError () m => (labels : CanManageLabels m) => Gen em a -> m a
 unGen (Ready g) = runTree g
+unGen (Applied g act) = runApplied g act >>= runTree
 unGen (Bound {iem=NonEmpty} g f) = unGen1 g >>= unGen1 . f
 unGen g = finish $ searchTree $ bindWith {em=MaybeEmpty} suspend g done
   where
@@ -624,15 +645,17 @@ bindNonEmpty {g=OneOf $ MkGenAlts _} = Refl
   g >>= h = rewrite sym $ minSame em in g >>== h
 
 bindWith pause (Ready g) k = relaxTree g >>= k
+bindWith pause (Applied g _) k = relaxTree g >>= k
 bindWith @{nw} pause (Bound @{nw'} g f) k =
   let 0 prf = transitive' nw' nw
       resume : Lazy (Tree em b) -> Tree em b
       resume = case g of
-        Ready _  => force
         Bound {} => pause
+        _        => force
   in resume $ bindWith @{prf} pause g $ \x => bindWith @{prf} pause (f x) k
 
 toTree (Ready g) = g
+toTree (Applied g _) = g
 toTree (Bound g f) = relaxTree $ bindWith force g $ toTree . f
 
 --- `Gen` ---
@@ -640,12 +663,29 @@ toTree (Bound g f) = relaxTree $ bindWith force g $ toTree . f
 export
 Functor (Gen em) where
   map f (Ready g) = Ready $ map f g
+  map f (Applied g act) = Applied (map f g) (map (map f) act)
   map f (Bound g k) = Bound g $ map f . k
+
+-- runApplied handles the leading labels of the combined tree. Only
+-- labels encountered below a choice belong to the operand's action.
+unlabel : Tree em a -> Tree em a
+unlabel (Labelled _ x) = unlabel x
+unlabel x = x
+
+operand : Gen em a -> (Tree em a, RawGen (Tree em a))
+operand (Applied g act) = (g, act)
+operand gen = let g = toTree gen in (g, MkRawGen $ sampleChoices $ unlabel g)
 
 export
 Applicative (Gen em) where
   pure = Ready . Pure
-  g <*> h = Ready $ toTree g <*> toTree h
+  g <*> h = do
+    let (l, left) = operand g
+        (r, right) = operand h
+        tree = l <*> r
+    case unlabel tree of
+      OneOf {} => Applied tree ((<*>) <$> left <*> right)
+      _        => Ready tree
 
 export
 {em : _} -> Monad (Gen em) where
