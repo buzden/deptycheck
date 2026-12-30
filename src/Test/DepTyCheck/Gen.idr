@@ -51,6 +51,24 @@ allSamples seed action = do
   let sv@(next, _) = runRandom seed action
   sv :: allSamples next action
 
+-- While summing the weights, remember where each block starts so that draws
+-- can skip whole blocks without re-evaluating their filtered alternatives.
+-- Use singletons for small choices, then grow each block by one. This keeps
+-- both the number of saved positions and the comparisons per draw O(sqrt n).
+pickAlternative : MonadRandom m => LazyLst1 (Nat1, a) -> (a -> m b) -> m b
+pickAlternative ((w, x) :: xs) run = build w (const x) 0 0 xs where
+  -- Check the interval before forcing the next alternative.
+  seek : forall ne. Nat -> a -> LazyLst ne (Nat1, a) -> a
+  seek _ last []           = last
+  seek i _    $ (v, y)::ys = if i < v.asNat then y else seek (i `minus` v.asNat) y ys
+
+  build : forall ne. Nat1 -> (Nat -> a) -> (block, skip : Nat) -> LazyLst ne (Nat1, a) -> m b
+  build acc pick _ _ [] = run . pick . finToNat =<< randomFin acc
+  build acc pick block Z blockStart@((v, y) :: ys) = do
+    let pick' = \i => if i < acc.asNat then pick i else seek (i `minus` acc.asNat) y blockStart
+    build (acc + v) pick' (S block) (block `minus` 8) ys
+  build acc pick block (S k) ((v, _) :: ys) = build (acc + v) pick block k ys
+
 -------------------------------
 --- Definition of the `Gen` ---
 -------------------------------
@@ -110,9 +128,6 @@ All p = All p . listOfAlts
 
 0 Elem : Gen em a -> GenAlternatives ne em a -> Type
 Elem g = Elem g . listOfAlts
-
-(.totalWeight) : GenAlternatives True em a -> Nat1
-(.totalWeight) = foldl1 (+) . map fst . unGenAlts
 
 public export %inline
 Gen1 : Type -> Type
@@ -322,7 +337,7 @@ export
 unGen1 : MonadRandom m => (labels : CanManageLabels m) => Gen1 a -> m a
 unGen1 $ Pure x         = pure x
 unGen1 $ OneOf @{_} @{nw} oo with 0 (nonEmptyIsMaximal nw)
-  _ | Refl = assert_total unGen1 . force . pickWeighted oo.unGenAlts . finToNat =<< randomFin oo.totalWeight
+  _ | Refl = pickAlternative oo.unGenAlts $ assert_total unGen1 . force
 unGen1 $ BindRaw @{nw} x f with 0 (nonEmptyIsMaximal nw)
   _ | Refl = x.unRawGen >>= unGen1 . f
 unGen1 $ Labelled l x   = manageLabel l >> unGen1 x
@@ -346,7 +361,7 @@ export
 unGen : MonadRandom m => MonadError () m => (labels : CanManageLabels m) => Gen em a -> m a
 unGen $ Empty        = throwError ()
 unGen $ Pure x       = pure x
-unGen $ OneOf oo     = assert_total unGen . force . pickWeighted oo.unGenAlts . finToNat =<< randomFin oo.totalWeight
+unGen $ OneOf oo     = pickAlternative oo.unGenAlts $ assert_total unGen . force
 unGen $ BindRaw x f  = x.unRawGen >>= unGen . f
 unGen $ Labelled l x = manageLabel l >> unGen x
 
@@ -632,7 +647,8 @@ elements : {em : _} ->
            (0 _ : IfUnsolved em NonEmpty) =>
            (0 _ : IfUnsolved altsNe $ em /= MaybeEmpty) =>
            LazyLst altsNe a -> Gen em a
-elements = oneOf {alem=NonEmpty} . altsFromList
+elements [] @{Sx}  = Empty
+elements (x :: xs) = OneOf @{allTrue isNonEmptyGen1} $ altsFromList {em=NonEmpty} $ x :: xs
 
 export %inline
 elements' : Foldable f => (0 _ : IfUnsolved f List) => f a -> Gen0 a
@@ -784,6 +800,10 @@ withDeepAlts depth a b = oneOf $ deepAlternativesOf depth a ++ deepAlternativesO
 |||
 ||| It can be used as a handy way to filter directly in do-notation.
 ||| Generally, try to avoid direct filterings since they can lead to very ineffective generation.
+|||
+||| In do-notation, put the guard as soon as its inputs are available.
+||| If you have choice, you `suchThat` instead of this function,
+||| since it's much more effective.
 public export
 guard : Bool -> Gen0 ()
 guard True  = pure ()
