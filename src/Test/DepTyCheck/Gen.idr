@@ -41,7 +41,9 @@ wrapLazy f = delay . f . force
 
 %inline
 wrapMaybeTaggedLazy : (a -> Maybe b) -> (tag, Lazy a) -> Maybe (tag, Lazy b)
-wrapMaybeTaggedLazy f = traverse $ map delay . f . force
+wrapMaybeTaggedLazy f (w, x) = case f x of
+  Nothing => Nothing
+  Just y  => Just (w, delay y)
 
 0 unpackTaggedLazy : Functor f => f (tag, Lazy a) -> f a
 unpackTaggedLazy = map $ force . snd
@@ -269,6 +271,7 @@ nonEmptyNonEmpty {g=OneOf _}      = Refl
 nonEmptyNonEmpty {g=BindRaw _ _}  = Refl
 nonEmptyNonEmpty {g=Labelled _ _} = Refl
 
+%inline
 mapMaybeTaggedLazy : (a -> Maybe b) -> LazyLst ne (tag, Lazy a) -> LazyLst0 (tag, Lazy b)
 mapMaybeTaggedLazy = mapMaybe . wrapMaybeTaggedLazy
 
